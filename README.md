@@ -30,35 +30,35 @@ Tested on **GIGABYTE G6X9KG** only, but should work on other Clevo-based devices
 
 ```bash
 # Set color by RGB values
-keyboard_backlight -c 255 100 50
+Clevo-RGB -c 255 100 50
 
 # Set color by name
-keyboard_backlight --color red
+Clevo-RGB --color red
 
 # Turn off
-keyboard_backlight --off
+Clevo-RGB --off
 
 # Turn on
-keyboard_backlight --on
+Clevo-RGB --on
 
 # Brightness (Linux: 0-255 or 0-100%, Windows: 1-4)
-keyboard_backlight --brightness 128
-keyboard_backlight --brightness 50%
+Clevo-RGB --brightness 128
+Clevo-RGB --brightness 50%
 
 # Rainbow effect
-keyboard_backlight --back-rainbow
+Clevo-RGB --back-rainbow
 
 # Breathing effect
-keyboard_backlight --back-breath red
+Clevo-RGB --back-breath red
 
 # Stop effects
-keyboard_backlight --stop
+Clevo-RGB --stop
 
 # Listen for E1.31
-keyboard_backlight --e131
+Clevo-RGB --e131
 
 # Listen for DDP
-keyboard_backlight --ddp
+Clevo-RGB --ddp
 ```
 
 ## Driver info
@@ -75,7 +75,7 @@ You can sync your keyboard backlight with OpenRGB using either the **DDP** or **
 
 ### Option 1: DDP (Recommended)
 
-1. Run `keyboard_backlight --ddp` in listener mode.
+1. Run `Clevo-RGB --ddp` in listener mode.
 2. Open **OpenRGB** and go to **Settings** -> **DDP Devices** (or **Add Device** -> **DDP**).
 3. Add a new device with the following parameters:
    - **IP Address:** `127.0.0.1`
@@ -86,7 +86,7 @@ You can sync your keyboard backlight with OpenRGB using either the **DDP** or **
 
 ### Option 2: E1.31
 
-1. Run `keyboard_backlight --e131` in listener mode.
+1. Run `Clevo-RGB --e131` in listener mode.
 2. Open **OpenRGB** and go to **Settings** -> **E1.31 Devices**.
 3. Add a new device with the following parameters:
    - **IP Address:** `127.0.0.1`
@@ -98,10 +98,25 @@ You can sync your keyboard backlight with OpenRGB using either the **DDP** or **
 
 You can enable the SDK server to allow other utilities to connect.
 
-## Build
+## Build & Install
+
+### Linux
+
+Run the install script (builds the release binary, copies `Clevo-RGB` to `/usr/local/bin/`, and sets up `systemd` services and `udev` rules; requires `sudo`):
+
+```bash
+chmod +x install.sh
+./install.sh
+```
+
+To remove the installed binary, services, and `udev` rule, run `./uninstall.sh` (also requires `sudo`).
+
+### Windows
+
+On Windows just build the release binary directly:
 
 ```bash
 cargo build --release
 ```
 
-The binary will be in `target/release/keyboard_backlight`.
+The executable will be in `target\release\Clevo-RGB.exe`. Run it as Administrator.
