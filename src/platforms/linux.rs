@@ -2,6 +2,7 @@ use nix::unistd::{fork, setsid, ForkResult};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
+use std::path::PathBuf;
 use std::process::Command;
 use std::thread::sleep;
 use std::time::Duration;
@@ -13,7 +14,10 @@ use crate::platforms::{Color, KeyboardBackend};
 pub const LED: &str =
     "/sys/devices/platform/tuxedo_keyboard/leds/rgb:kbd_backlight/multi_intensity";
 pub const OFF_ON: &str = "/sys/devices/platform/tuxedo_keyboard/leds/rgb:kbd_backlight/brightness";
-pub const PID_FILE: &str = "/tmp/backlight_background.pid";
+
+fn get_pid_file() -> PathBuf {
+    std::env::temp_dir().join("clevo_rgb.pid")
+}
 
 pub struct KeyboardController;
 
@@ -105,24 +109,14 @@ impl KeyboardBackend for KeyboardController {
     }
 
     fn is_daemon_running(&self) -> bool {
-        if let Ok(pid_str) = fs::read_to_string(PID_FILE) {
-            if let Ok(pid) = pid_str.trim().parse::<u32>() {
-                if let Ok(out) = Command::new("kill").arg("-0").arg(pid.to_string()).output() {
-                    if out.status.success() {
-                        return true;
-                    }
-                }
-            }
-        }
-        let _ = fs::remove_file(PID_FILE);
-        false
+        self.is_daemon_alive()
     }
 }
 
 impl KeyboardController {
     // Проверяет, жив ли процесс по PID. Если файл остался от мертвого процесса — удаляет его.
     fn is_daemon_alive(&self) -> bool {
-        let Ok(pid_str) = fs::read_to_string(PID_FILE) else {
+        let Ok(pid_str) = fs::read_to_string(get_pid_file()) else {
             return false;
         };
 
@@ -135,7 +129,7 @@ impl KeyboardController {
         }
 
         // Процесс мертв или файл поврежден — чистим за собой
-        let _ = fs::remove_file(PID_FILE);
+        let _ = fs::remove_file(get_pid_file());
         false
     }
 
@@ -153,7 +147,7 @@ impl KeyboardController {
                 let mut pid_file = OpenOptions::new()
                     .write(true)
                     .create_new(true)
-                    .open(PID_FILE)
+                    .open(get_pid_file())
                     .map_err(|e| {
                         format!(
                             "Failed to create PID file (daemon may already be running): {}",
@@ -173,12 +167,12 @@ impl KeyboardController {
     }
 
     fn stop_daemon(&self) -> Result<(), String> {
-        if !Path::new(PID_FILE).exists() {
+        if !Path::new(&get_pid_file()).exists() {
             return Err("No daemon running".to_string());
         }
 
-        let pid_str =
-            fs::read_to_string(PID_FILE).map_err(|e| format!("Failed to read PID file: {}", e))?;
+        let pid_str = fs::read_to_string(get_pid_file())
+            .map_err(|e| format!("Failed to read PID file: {}", e))?;
         let pid = pid_str
             .trim()
             .parse::<u32>()
@@ -189,7 +183,7 @@ impl KeyboardController {
         if let Ok(output) = check {
             if !output.status.success() {
                 // Процесс уже мёртв — просто чистим PID-файл
-                let _ = fs::remove_file(PID_FILE);
+                let _ = fs::remove_file(get_pid_file());
                 return Err("No daemon running".to_string());
             }
         }
@@ -199,7 +193,7 @@ impl KeyboardController {
             .output()
             .map_err(|e| format!("Failed to kill daemon: {}", e))?;
 
-        fs::remove_file(PID_FILE).ok();
+        fs::remove_file(get_pid_file()).ok();
         println!("✓ Daemon stopped");
         Ok(())
     }

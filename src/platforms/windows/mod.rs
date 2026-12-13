@@ -17,7 +17,7 @@ const DETACHED_PROCESS: u32 = 0x00000008;
 
 fn get_pid_file() -> String {
     std::env::temp_dir()
-        .join("backlight_background.pid")
+        .join("clevo_rgb.pid")
         .to_string_lossy()
         .to_string()
 }

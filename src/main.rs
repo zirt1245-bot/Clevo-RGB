@@ -37,8 +37,8 @@ struct Cli {
     #[arg(long)]
     on: bool,
 
-    /// Set static color by name (e.g., red, random) or RGB values (e.g., 255 0 0) [default: white]
-    #[arg(short, long, num_args = 0..=3, value_name = "COLOR | R G B", default_missing_value = "white")]
+    /// Set static color by name (e.g., red, random), RGB values (e.g., 255 0 0) or HEX value (e.g., FF0000 or "#FF0000") [default: white]
+    #[arg(short, long, num_args = 0..=3, value_name = "COLOR | R G B | HEX", default_missing_value = "white")]
     color: Option<Vec<String>>,
 
     /// Brightness (Windows: 1-4, Linux: 0-255 or 0%-100%)
@@ -49,8 +49,8 @@ struct Cli {
     #[arg(long)]
     back_rainbow: bool,
 
-    /// Set breathing effect color by name or RGB values [default: white]
-    #[arg(long, num_args = 0..=3, value_name = "COLOR | R G B", default_missing_value = "white")]
+    /// Set breathing effect color by name, RGB values or HEX value [default: white]
+    #[arg(long, num_args = 0..=3, value_name = "COLOR | R G B | HEX", default_missing_value = "white")]
     back_breath: Option<Vec<String>>,
 
     /// Christmas effect
@@ -80,7 +80,15 @@ struct Cli {
 
 fn parse_color_args(args: &[String]) -> Result<Color<'_>, String> {
     match args.len() {
-        1 => Ok(Color::Name(&args[0])),
+        1 => {
+            let input = &args[0];
+
+            if input.starts_with("#") || is_hex_string(input) {
+                parse_hex_args(input)
+            } else {
+                Ok(Color::Name(input))
+            }
+        }
         3 => {
             let r = args[0]
                 .parse::<u8>()
@@ -93,8 +101,49 @@ fn parse_color_args(args: &[String]) -> Result<Color<'_>, String> {
                 .map_err(|_| format!("Invalid BLUE value: {}", args[2]))?;
             Ok(Color::Rgb(r, g, b))
         }
-        _ => Err("Expected 1 color name (e.g. 'red') or 3 RGB values (e.g. '255 0 0')".to_string()),
+        _ => Err("Expected color name, HEX code, or 3 RGB values".to_string()),
     }
+}
+
+fn parse_hex_args(args: &str) -> Result<Color<'_>, String> {
+    let args = args.trim_start_matches('#');
+
+    if args.len() != 6 || !args.is_ascii() {
+        return Err("The HEX code must consist of 6 ASCII characters".to_string());
+    }
+
+    let r = u8::from_str_radix(&args[0..2], 16).map_err(|_| "Invalid RED value")?;
+    let g = u8::from_str_radix(&args[2..4], 16).map_err(|_| "Invalid GREEN value")?;
+    let b = u8::from_str_radix(&args[4..6], 16).map_err(|_| "Invalid BLUE value")?;
+
+    Ok(Color::Rgb(r, g, b))
+}
+
+fn is_hex_string(s: &str) -> bool {
+    let clean = s.strip_prefix('#').unwrap_or(s);
+    clean.len() == 6 && clean.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn check_and_stop_daemon(kb: &dyn KeyboardBackend) -> bool {
+    if kb.is_daemon_running() {
+        print!("Background daemon already running, disable it? [y/N]: ");
+        let _ = std::io::stdout().flush();
+
+        let mut input = String::new();
+        if std::io::stdin().read_line(&mut input).is_ok() {
+            let answer = input.trim().to_lowercase();
+            if answer == "y" || answer == "yes" {
+                if let Err(e) = kb.set_stop() {
+                    eprintln!("✗ Error stopping daemon: {}", e);
+                    return false;
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    true
 }
 
 #[cfg(target_os = "windows")]
@@ -170,7 +219,7 @@ fn main() {
         }
     }
 
-    // Включить заготовленные цвета или свой RGB
+    // Включить цвета или свой RGB
     if let Some(args) = &cli.color {
         if check_and_stop_daemon(&kb) {
             match parse_color_args(args) {
@@ -251,28 +300,4 @@ fn main() {
     }
 
     // --------------------------------
-}
-
-fn check_and_stop_daemon(kb: &dyn KeyboardBackend) -> bool {
-    if kb.is_daemon_running() {
-        print!("Background daemon already running, disable it? [y/N]: ");
-        let _ = std::io::stdout().flush();
-
-        let mut input = String::new();
-        if std::io::stdin().read_line(&mut input).is_ok() {
-            let answer = input.trim().to_lowercase();
-            if answer == "y" || answer == "yes" {
-                if let Err(e) = kb.set_stop() {
-                    eprintln!("✗ Error stopping daemon: {}", e);
-                    return false;
-                }
-                return true;
-            }
-        }
-
-        println!("Cancelled.");
-        return false;
-    }
-
-    true
 }
