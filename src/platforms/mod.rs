@@ -1,5 +1,6 @@
 pub mod name_color;
 pub mod server;
+pub mod setup;
 
 #[cfg(target_os = "windows")]
 pub mod windows;

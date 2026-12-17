@@ -46,7 +46,7 @@ impl KeyboardBackend for KeyboardController {
 
     fn set_brightness(&self, level: &str) -> Result<(), String> {
         if let Ok(num) = level.parse::<u8>() {
-            if num >= 1 && num <= 4 {
+            if (1..=4).contains(&num) {
                 self.controller
                     .set_brightness(num)
                     .map_err(|e| format!("{:?}", e))
@@ -225,7 +225,7 @@ impl KeyboardController {
             .map_err(|_| "Invalid PID file".to_string())?;
 
         let status = Command::new("taskkill")
-            .args(&["/F", "/PID", &pid.to_string()])
+            .args(["/F", "/PID", &pid.to_string()])
             .creation_flags(CREATE_NO_WINDOW)
             .status()
             .map_err(|e| format!("Failed to kill process: {}", e))?;
@@ -243,7 +243,7 @@ impl KeyboardController {
 
 fn is_process_running(pid: u32) -> bool {
     Command::new("tasklist")
-        .args(&["/FI", &format!("PID eq {}", pid)])
+        .args(["/FI", &format!("PID eq {}", pid)])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map(|output| String::from_utf8_lossy(&output.stdout).contains(&pid.to_string()))

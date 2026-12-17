@@ -2,12 +2,15 @@ mod platforms;
 
 use clap::builder::styling::{AnsiColor, Effects, Styles};
 use clap::Parser;
+use clap::Subcommand;
 use platforms::backend;
 use platforms::Color;
 use platforms::KeyboardBackend;
 use std::io::Write;
 
 use platforms::name_color;
+use platforms::setup::*;
+
 #[cfg(target_os = "windows")]
 use platforms::server::{run_ddp_server, run_e131_server};
 
@@ -29,6 +32,9 @@ fn help_styles() -> Styles {
     after_help = "Examples:\n  keyboard_backlight -c red\n  keyboard_backlight --back-breath 255 0 128\n  keyboard_backlight -b 50%\n  keyboard_backlight --list-colors",
 )]
 struct Cli {
+    #[command(subcommand)]
+    command: Option<Commands>,
+
     /// Turn backlight off
     #[arg(long)]
     off: bool,
@@ -74,80 +80,20 @@ struct Cli {
     list_colors: bool,
 
     //--------------------------
-    #[arg(long, hide = true,
-        conflicts_with_all = ["off", "on", "color", "brightness", "back_rainbow", "back_breath", "back_christmas", "stop", "e131", "ddp"])]
-    restore: bool,
-
     #[arg(long, hide = true)]
     internal_daemon: bool,
 }
 
-fn parse_color_args(args: &[String]) -> Result<Color<'_>, String> {
-    match args.len() {
-        1 => {
-            let input = &args[0];
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// Install service, permissions and autostart
+    Install,
 
-            if input.starts_with("#") || is_hex_string(input) {
-                parse_hex_args(input)
-            } else {
-                Ok(Color::Name(input))
-            }
-        }
-        3 => {
-            let r = args[0]
-                .parse::<u8>()
-                .map_err(|_| format!("Invalid RED value: {}", args[0]))?;
-            let g = args[1]
-                .parse::<u8>()
-                .map_err(|_| format!("Invalid GREEN value: {}", args[1]))?;
-            let b = args[2]
-                .parse::<u8>()
-                .map_err(|_| format!("Invalid BLUE value: {}", args[2]))?;
-            Ok(Color::Rgb(r, g, b))
-        }
-        _ => Err("Expected color name, HEX code, or 3 RGB values".to_string()),
-    }
-}
+    /// Remove service and autostart
+    Uninstall,
 
-fn parse_hex_args(args: &str) -> Result<Color<'_>, String> {
-    let args = args.trim_start_matches('#');
-
-    if args.len() != 6 || !args.is_ascii() {
-        return Err("The HEX code must consist of 6 ASCII characters".to_string());
-    }
-
-    let r = u8::from_str_radix(&args[0..2], 16).map_err(|_| "Invalid RED value")?;
-    let g = u8::from_str_radix(&args[2..4], 16).map_err(|_| "Invalid GREEN value")?;
-    let b = u8::from_str_radix(&args[4..6], 16).map_err(|_| "Invalid BLUE value")?;
-
-    Ok(Color::Rgb(r, g, b))
-}
-
-fn is_hex_string(s: &str) -> bool {
-    let clean = s.strip_prefix('#').unwrap_or(s);
-    clean.len() == 6 && clean.chars().all(|c| c.is_ascii_hexdigit())
-}
-
-fn check_and_stop_daemon(kb: &dyn KeyboardBackend) -> bool {
-    if kb.is_daemon_running() {
-        print!("Background daemon already running, disable it? [y/N]: ");
-        let _ = std::io::stdout().flush();
-
-        let mut input = String::new();
-        if std::io::stdin().read_line(&mut input).is_ok() {
-            let answer = input.trim().to_lowercase();
-            if answer == "y" || answer == "yes" {
-                if let Err(e) = kb.set_stop() {
-                    eprintln!("✗ Error stopping daemon: {}", e);
-                    return false;
-                }
-                return true;
-            }
-        }
-        return false;
-    }
-
-    true
+    #[command(hide = true)]
+    Restore,
 }
 
 #[cfg(target_os = "windows")]
@@ -161,6 +107,27 @@ fn resolve_color(color: Color<'_>) -> Result<(u8, u8, u8), String> {
 fn main() {
     let cli = Cli::parse();
 
+    match cli.command {
+        // Установка
+        Some(Commands::Install) => {
+            if let Err(e) = install() {
+                eprintln!("✗ Install error: {}", e);
+                std::process::exit(1);
+            }
+            return;
+        }
+
+        // Удалить
+        Some(Commands::Uninstall) => {
+            if let Err(e) = uninstall() {
+                eprintln!("✗ Uninstall error: {}", e);
+                std::process::exit(1);
+            }
+            return;
+        }
+        _ => {}
+    }
+
     // Показать варианты цветов
     if cli.list_colors {
         name_color::show_available_colors();
@@ -171,10 +138,18 @@ fn main() {
     let kb = match backend::init_backend() {
         Ok(controller) => controller,
         Err(e) => {
-            eprintln!("❌ Error: {}", e);
+            eprintln!("✗ Error: {}", e);
             std::process::exit(1);
         }
     };
+
+    // Команда восстановления состояния
+    if let Some(Commands::Restore) = cli.command {
+        if let Err(e) = kb.restore_state() {
+            eprintln!("✗ Error restoring state: {}", e);
+            std::process::exit(1);
+        }
+    }
 
     // Включить или выключить
     if cli.off {
@@ -262,14 +237,6 @@ fn main() {
     }
     // --------------------------------
 
-    // При перезагруске проверять совпадает ли сохраненый цвет от текущего
-    if cli.restore {
-        if let Err(e) = kb.restore_state() {
-            eprintln!("✗ Error restoring state: {}", e);
-            std::process::exit(1);
-        }
-    }
-
     // Аргументы для Windows
     #[cfg(target_os = "windows")]
     if cli.internal_daemon {
@@ -302,6 +269,73 @@ fn main() {
         } else {
             kb.run_rainbow();
         }
-        return;
     }
+}
+
+fn parse_color_args(args: &[String]) -> Result<Color<'_>, String> {
+    match args.len() {
+        1 => {
+            let input = &args[0];
+
+            if input.starts_with("#") || is_hex_string(input) {
+                parse_hex_args(input)
+            } else {
+                Ok(Color::Name(input))
+            }
+        }
+        3 => {
+            let r = args[0]
+                .parse::<u8>()
+                .map_err(|_| format!("Invalid RED value: {}", args[0]))?;
+            let g = args[1]
+                .parse::<u8>()
+                .map_err(|_| format!("Invalid GREEN value: {}", args[1]))?;
+            let b = args[2]
+                .parse::<u8>()
+                .map_err(|_| format!("Invalid BLUE value: {}", args[2]))?;
+            Ok(Color::Rgb(r, g, b))
+        }
+        _ => Err("Expected color name, HEX code, or 3 RGB values".to_string()),
+    }
+}
+
+fn parse_hex_args(args: &str) -> Result<Color<'_>, String> {
+    let args = args.trim_start_matches('#');
+
+    if args.len() != 6 || !args.is_ascii() {
+        return Err("The HEX code must consist of 6 ASCII characters".to_string());
+    }
+
+    let r = u8::from_str_radix(&args[0..2], 16).map_err(|_| "Invalid RED value")?;
+    let g = u8::from_str_radix(&args[2..4], 16).map_err(|_| "Invalid GREEN value")?;
+    let b = u8::from_str_radix(&args[4..6], 16).map_err(|_| "Invalid BLUE value")?;
+
+    Ok(Color::Rgb(r, g, b))
+}
+
+fn is_hex_string(s: &str) -> bool {
+    let clean = s.strip_prefix('#').unwrap_or(s);
+    clean.len() == 6 && clean.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn check_and_stop_daemon(kb: &dyn KeyboardBackend) -> bool {
+    if kb.is_daemon_running() {
+        print!("Background daemon already running, disable it? [y/N]: ");
+        let _ = std::io::stdout().flush();
+
+        let mut input = String::new();
+        if std::io::stdin().read_line(&mut input).is_ok() {
+            let answer = input.trim().to_lowercase();
+            if answer == "y" || answer == "yes" {
+                if let Err(e) = kb.set_stop() {
+                    eprintln!("✗ Error stopping daemon: {}", e);
+                    return false;
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    true
 }
