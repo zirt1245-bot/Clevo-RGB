@@ -103,7 +103,7 @@ fn parse_e131_packet(packet: &[u8]) -> Option<(u8, u8, u8)> {
     // 126..129 — первый пиксель
     if packet.len() >= 129
         && &packet[4..16] == E131_HEADER_ID
-        && &packet[18..22] == &[0, 0, 0, 4]
+        && packet[18..22] == [0, 0, 0, 4]
         && packet[125] == 0
     {
         Some((packet[126], packet[127], packet[128]))

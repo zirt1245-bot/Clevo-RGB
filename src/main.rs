@@ -74,6 +74,10 @@ struct Cli {
     list_colors: bool,
 
     //--------------------------
+    #[arg(long, hide = true,
+        conflicts_with_all = ["off", "on", "color", "brightness", "back_rainbow", "back_breath", "back_christmas", "stop", "e131", "ddp"])]
+    restore: bool,
+
     #[arg(long, hide = true)]
     internal_daemon: bool,
 }
@@ -157,6 +161,7 @@ fn resolve_color(color: Color<'_>) -> Result<(u8, u8, u8), String> {
 fn main() {
     let cli = Cli::parse();
 
+    // Показать варианты цветов
     if cli.list_colors {
         name_color::show_available_colors();
         return;
@@ -170,6 +175,100 @@ fn main() {
             std::process::exit(1);
         }
     };
+
+    // Включить или выключить
+    if cli.off {
+        if check_and_stop_daemon(&kb) {
+            if let Err(e) = kb.set_power(false) {
+                eprintln!("✗ Error turning off: {}", e);
+            }
+        }
+    } else if cli.on {
+        if let Err(e) = kb.set_power(true) {
+            eprintln!("✗ Error turning on: {}", e);
+        }
+    }
+
+    // Включить цвета или свой RGB\HEX
+    if let Some(args) = &cli.color {
+        if check_and_stop_daemon(&kb) {
+            match parse_color_args(args) {
+                Ok(color) => {
+                    if let Err(e) = kb.set_color(color) {
+                        eprintln!("❌ Error setting color: {}", e);
+                    }
+                }
+                Err(e) => eprintln!("❌ Error: {}", e),
+            }
+        }
+    }
+
+    // Яркость
+    if let Some(brightness_input) = cli.brightness {
+        if let Err(e) = kb.set_brightness(&brightness_input) {
+            eprintln!("✗ Error: {}", e);
+        }
+    }
+
+    // Эффекты/Демоны --------------------------------------
+
+    // Радуга
+    if cli.back_rainbow && check_and_stop_daemon(&kb) {
+        if let Err(e) = kb.set_background_rainbow(true) {
+            eprintln!("✗ Error setting background: {}", e);
+        }
+    }
+
+    // Дыхание с готовым цветом или RGB\HEX
+    if let Some(args) = &cli.back_breath {
+        if check_and_stop_daemon(&kb) {
+            match parse_color_args(args) {
+                Ok(color) => {
+                    if let Err(e) = kb.set_background_breath(color) {
+                        eprintln!("❌ Error setting background breath: {}", e);
+                    }
+                }
+                Err(e) => eprintln!("❌ Error: {}", e),
+            }
+        }
+    }
+
+    // Рождественский эффект (временно)
+    if cli.back_christmas && check_and_stop_daemon(&kb) {
+        if let Err(e) = kb.set_background_christmas(true) {
+            eprintln!("✗ Error setting background: {}", e)
+        }
+    }
+
+    // Слушать E1.31 протокол
+    if cli.e131 && check_and_stop_daemon(&kb) {
+        if let Err(e) = kb.set_background_listen_e131(true) {
+            eprintln!("✗ Error setting background E1.31: {}", e)
+        }
+    }
+
+    // Слушать DPP протокол
+    if cli.ddp && check_and_stop_daemon(&kb) {
+        if let Err(e) = kb.set_background_listen_ddp(true) {
+            eprintln!("✗ Error setting background DDP: {}", e)
+        }
+    }
+
+    // Остановить любой демон
+    if cli.stop {
+        if let Err(e) = kb.set_stop() {
+            eprintln!("✗ Error stopping background: {}", e);
+        }
+    }
+    // --------------------------------
+
+    // При перезагруске проверять совпадает ли сохраненый цвет от текущего
+    if cli.restore {
+        if let Err(e) = kb.restore_state() {
+            eprintln!("✗ Error restoring state: {}", e);
+            std::process::exit(1);
+        }
+    }
 
     // Аргументы для Windows
     #[cfg(target_os = "windows")]
@@ -205,99 +304,4 @@ fn main() {
         }
         return;
     }
-
-    // Включить или выключить
-    if cli.off {
-        if check_and_stop_daemon(&kb) {
-            if let Err(e) = kb.set_power(false) {
-                eprintln!("✗ Error turning off: {}", e);
-            }
-        }
-    } else if cli.on {
-        if let Err(e) = kb.set_power(true) {
-            eprintln!("✗ Error turning on: {}", e);
-        }
-    }
-
-    // Включить цвета или свой RGB
-    if let Some(args) = &cli.color {
-        if check_and_stop_daemon(&kb) {
-            match parse_color_args(args) {
-                Ok(color) => {
-                    if let Err(e) = kb.set_color(color) {
-                        eprintln!("❌ Error setting color: {}", e);
-                    }
-                }
-                Err(e) => eprintln!("❌ Error: {}", e),
-            }
-        }
-    }
-
-    // Яркость
-    if let Some(brightness_input) = cli.brightness {
-        if let Err(e) = kb.set_brightness(&brightness_input) {
-            eprintln!("✗ Error: {}", e);
-        }
-    }
-
-    // Эффекты/Демоны --------------------------------------
-
-    // Радуга
-    if cli.back_rainbow {
-        if check_and_stop_daemon(&kb) {
-            if let Err(e) = kb.set_background_rainbow(true) {
-                eprintln!("✗ Error setting background: {}", e);
-            }
-        }
-    }
-
-    // Дыхание с готовым цветом или RGB
-    if let Some(args) = &cli.back_breath {
-        if check_and_stop_daemon(&kb) {
-            match parse_color_args(args) {
-                Ok(color) => {
-                    if let Err(e) = kb.set_background_breath(color) {
-                        eprintln!("❌ Error setting background breath: {}", e);
-                    }
-                }
-                Err(e) => eprintln!("❌ Error: {}", e),
-            }
-        }
-    }
-
-    // Рождественский эффект (временно)
-    if cli.back_christmas {
-        if check_and_stop_daemon(&kb) {
-            if let Err(e) = kb.set_background_christmas(true) {
-                eprintln!("✗ Error setting background: {}", e)
-            }
-        }
-    }
-
-    // Слушать E1.31 протокол
-    if cli.e131 {
-        if check_and_stop_daemon(&kb) {
-            if let Err(e) = kb.set_background_listen_e131(true) {
-                eprintln!("✗ Error setting background E1.31: {}", e)
-            }
-        }
-    }
-
-    // Слушать DPP протокол
-    if cli.ddp {
-        if check_and_stop_daemon(&kb) {
-            if let Err(e) = kb.set_background_listen_ddp(true) {
-                eprintln!("✗ Error setting background DDP: {}", e)
-            }
-        }
-    }
-
-    // Остановить любой демоны
-    if cli.stop {
-        if let Err(e) = kb.set_stop() {
-            eprintln!("✗ Error stopping background: {}", e);
-        }
-    }
-
-    // --------------------------------
 }

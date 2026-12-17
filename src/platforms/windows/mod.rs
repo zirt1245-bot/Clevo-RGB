@@ -116,6 +116,11 @@ impl KeyboardBackend for KeyboardController {
         let _ = fs::remove_file(&pid_file);
         false
     }
+
+    fn restore_state(&self) -> Result<(), String> {
+        println!("in developened");
+        Ok(())
+    }
 }
 
 impl KeyboardController {

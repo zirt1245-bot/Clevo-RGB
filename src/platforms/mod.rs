@@ -29,4 +29,5 @@ pub trait KeyboardBackend {
     fn set_background_listen_ddp(&self, on: bool) -> Result<(), String>;
     fn is_daemon_running(&self) -> bool;
     fn set_stop(&self) -> Result<(), String>;
+    fn restore_state(&self) -> Result<(), String>;
 }

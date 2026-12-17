@@ -11,9 +11,9 @@ use crate::name_color::get_color_by_name;
 use crate::platforms::server::{run_ddp_server, run_e131_server};
 use crate::platforms::{Color, KeyboardBackend};
 
-pub const LED: &str =
-    "/sys/devices/platform/tuxedo_keyboard/leds/rgb:kbd_backlight/multi_intensity";
-pub const OFF_ON: &str = "/sys/devices/platform/tuxedo_keyboard/leds/rgb:kbd_backlight/brightness";
+const LED: &str = "/sys/devices/platform/tuxedo_keyboard/leds/rgb:kbd_backlight/multi_intensity";
+const OFF_ON: &str = "/sys/devices/platform/tuxedo_keyboard/leds/rgb:kbd_backlight/brightness";
+const STATE_FILE: &str = "/var/lib/clevo-rgb-color";
 
 fn get_pid_file() -> PathBuf {
     std::env::temp_dir().join("clevo_rgb.pid")
@@ -29,6 +29,7 @@ impl KeyboardBackend for KeyboardController {
         };
 
         let color_str = format!("{} {} {}", r, g, b);
+        let _ = fs::write(STATE_FILE, &color_str);
         fs::write(LED, &color_str).map_err(|e| format!("Failed to write color: {}", e))
     }
 
@@ -110,6 +111,11 @@ impl KeyboardBackend for KeyboardController {
 
     fn is_daemon_running(&self) -> bool {
         self.is_daemon_alive()
+    }
+
+    fn restore_state(&self) -> Result<(), String> {
+        let (r, g, b) = load_rgb()?;
+        self.set_color(Color::Rgb(r, g, b))
     }
 }
 
@@ -277,6 +283,23 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (u8, u8, u8) {
         4 => (t, p, v_u8),
         _ => (v_u8, p, q),
     }
+}
+
+fn load_rgb() -> Result<(u8, u8, u8), String> {
+    let path = STATE_FILE;
+    let content = fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read state from {:?}: {}", path, e))?;
+
+    let parts: Vec<&str> = content.split_whitespace().collect();
+    if parts.len() != 3 {
+        return Err(format!("Invalid state format in {:?}", path));
+    }
+
+    let r = parts[0].parse::<u8>().map_err(|_| "Invalid R value")?;
+    let g = parts[1].parse::<u8>().map_err(|_| "Invalid G value")?;
+    let b = parts[2].parse::<u8>().map_err(|_| "Invalid B value")?;
+
+    Ok((r, g, b))
 }
 
 pub fn init_backend() -> Result<KeyboardController, String> {
