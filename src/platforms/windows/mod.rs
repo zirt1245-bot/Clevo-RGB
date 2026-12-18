@@ -1,4 +1,5 @@
 pub mod keyboard;
+pub mod setup;
 pub mod wmi;
 
 use std::fs;

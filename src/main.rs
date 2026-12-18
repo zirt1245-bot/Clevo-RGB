@@ -9,10 +9,14 @@ use platforms::KeyboardBackend;
 use std::io::Write;
 
 use platforms::name_color;
-use platforms::setup::*;
+
+#[cfg(target_os = "linux")]
+use platforms::linux::setup::{install, uninstall};
 
 #[cfg(target_os = "windows")]
 use platforms::server::{run_ddp_server, run_e131_server};
+#[cfg(target_os = "windows")]
+use platforms::windows::setup::{install, uninstall};
 
 fn help_styles() -> Styles {
     Styles::styled()
@@ -99,7 +103,7 @@ enum Commands {
 #[cfg(target_os = "windows")]
 fn resolve_color(color: Color<'_>) -> Result<(u8, u8, u8), String> {
     match color {
-        Color::Name(name) => crate::name_color::get_color_by_name(name),
+        Color::Name(name) => name_color::get_color_by_name(name),
         Color::Rgb(r, g, b) => Ok((r, g, b)),
     }
 }
@@ -149,6 +153,7 @@ fn main() {
             eprintln!("✗ Error restoring state: {}", e);
             std::process::exit(1);
         }
+        return;
     }
 
     // Включить или выключить

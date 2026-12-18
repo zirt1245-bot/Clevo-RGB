@@ -1,0 +1,10 @@
+[Unit]
+Description=Restore tuxedo_keyboard RGB color on boot
+After=systemd-modules-load.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/Clevo-RGB restore
+
+[Install]
+WantedBy=multi-user.target

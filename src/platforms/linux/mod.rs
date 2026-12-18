@@ -1,3 +1,5 @@
+pub mod setup;
+
 use nix::unistd::{fork, setsid, ForkResult};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
