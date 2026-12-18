@@ -6,7 +6,7 @@ Small tool to change your keyboard backlight color.
 
 - Set a solid color (red, green, blue, etc)
 - Turn the backlight on or off
-- Adjust brightness (Linux: 0-255 or percentages, Windows: 1-4)
+- Adjust brightness (0-255 or percentages; 0 turns the backlight off)
 - Run rainbow animation
 - Run breathing (color fades in and out)
 - Sync with OpenRGB via E1.31 or DDP protocols
@@ -41,7 +41,7 @@ Clevo-RGB --off
 # Turn on
 Clevo-RGB --on
 
-# Brightness (Linux: 0-255 or 0-100%, Windows: 1-4)
+# Brightness (0-255 or 0-100%; 0 turns the backlight off)
 Clevo-RGB --brightness 128
 Clevo-RGB --brightness 50%
 
@@ -100,23 +100,38 @@ You can enable the SDK server to allow other utilities to connect.
 
 ## Build & Install
 
-### Linux
-
-Run the install script (builds the release binary, copies `Clevo-RGB` to `/usr/local/bin/`, and sets up `systemd` services and `udev` rules; requires `sudo`):
-
-```bash
-chmod +x install.sh
-./install.sh
-```
-
-To remove the installed binary, services, and `udev` rule, run `./uninstall.sh` (also requires `sudo`).
-
-### Windows
-
-On Windows just build the release binary directly:
+Build the release binary first:
 
 ```bash
 cargo build --release
 ```
 
-The executable will be in `target\release\Clevo-RGB.exe`. Run it as Administrator.
+### Linux
+
+Install the binary to /usr/local/bin/ and set up systemd service and udev rules:
+
+```bash
+sudo ./target/release/Clevo-RGB install
+```
+
+To remove the binary, service, and udev rules:
+
+```bash
+sudo Clevo-RGB uninstall
+```
+
+### Windows
+
+Open an elevated terminal (Run as administrator) and run:
+
+```bash
+.\target\release\Clevo-RGB.exe install
+```
+
+This copies the binary to %ProgramFiles%\Clevo-RGB, adds it to the system PATH, saves color state in %ProgramData%\Clevo-RGB, and registers a scheduled task to restore the last color on logon.
+
+To remove everything cleanly:
+
+```bash
+Clevo-RGB.exe uninstall
+```

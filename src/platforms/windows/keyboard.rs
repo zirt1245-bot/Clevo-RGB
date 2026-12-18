@@ -5,21 +5,15 @@
 use crate::platforms::windows::wmi::WmiConnection;
 use windows::core::Result;
 
-const COLOR_CMD: u64 = 0xF000_0000; // -268435456 as i32
+const COLOR_CMD: u32 = 0xF000_0000;
+
+// ── Brightness ───────────────────────────────────────────────────────────────
+// 0 turns the backlight off, 255 is maximum.
+const BRIGHTNESS_CMD: u32 = 0xF400_0000;
 
 // ── KB power ─────────────────────────────────────────────────────────────────
 const KB_DISABLE: u32 = 3_758_096_391; // wmiDisableKBcode
 const KB_ENABLE: u32 = 3_758_616_577; // wmiEnableKBcode
-
-// ── Brightness levels (index 1..=4) ─────────────────────────────────────────
-// Index 0 = "no code, disable kb" (handled via KB_DISABLE)
-const BRIGHTNESS: [u32; 5] = [
-    0,             // 0: unused (disable via KB_DISABLE instead)
-    4_093_640_751, // 1: minimum brightness
-    4_093_640_799, // 2
-    4_093_640_847, // 3
-    4_093_640_895, // 4: maximum brightness
-];
 
 pub struct KeyboardController {
     wmi: WmiConnection,
@@ -33,23 +27,41 @@ impl KeyboardController {
     }
 
     pub fn set_color(&self, r: u8, g: u8, b: u8) -> Result<()> {
-        // Scale blue to 0-200 range (as LEDLib does)
-        let b_scaled = (b as f64 * 200.0 / 255.0).round() as u64;
-
-        let packet: u64 = (b_scaled << 16) | (g as u64) | ((r as u64) << 8);
-        let packet = (packet | COLOR_CMD) as u32;
-        self.wmi.invoke_kb(packet)
+        self.wmi.invoke_kb(color_packet(r, g, b))
     }
 
-    /// Set brightness level 1 (min) to 4 (max).
-    pub fn set_brightness(&self, level: u8) -> Result<()> {
-        let level = level.clamp(1, 4) as usize;
-        self.wmi.invoke_kb(BRIGHTNESS[level])
+    /// Set global backlight brightness (0 = off, 255 = maximum).
+    pub fn set_brightness(&self, value: u8) -> Result<()> {
+        self.wmi.invoke_kb(BRIGHTNESS_CMD | value as u32)
     }
 
     /// Turn keyboard LED on or off.
     pub fn set_power(&self, on: bool) -> Result<()> {
         let code = if on { KB_ENABLE } else { KB_DISABLE };
         self.wmi.invoke_kb(code)
+    }
+}
+
+/// Build the SetKBLED colour packet for a 1-zone RGB keyboard.
+///
+/// The TUXEDO clevo driver (`clevo_leds.h`) scales red to 0..180 and blue to
+/// 0..200 for 1-zone RGB and sends the components in B,R,G order.
+fn color_packet(r: u8, g: u8, b: u8) -> u32 {
+    let r = r as u32 * 180 / 255;
+    let b = b as u32 * 200 / 255;
+    COLOR_CMD | (b << 16) | (r << 8) | g as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn color_packet_scales_r_and_b_and_uses_brg_order() {
+        assert_eq!(color_packet(255, 255, 255), 0xF0C8_B4FF);
+        assert_eq!(color_packet(255, 0, 0), 0xF000_B400);
+        assert_eq!(color_packet(0, 255, 0), 0xF000_00FF);
+        assert_eq!(color_packet(0, 0, 255), 0xF0C8_0000);
+        assert_eq!(color_packet(128, 64, 200), 0xF09C_5A40);
     }
 }

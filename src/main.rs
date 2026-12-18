@@ -47,7 +47,7 @@ struct Cli {
     #[arg(short, long, num_args = 0..=3, value_name = "COLOR | R G B | HEX", default_missing_value = "white")]
     color: Option<Vec<String>>,
 
-    /// Brightness (Windows: 1-4, Linux: 0-255 or 0%-100%)
+    /// Brightness (0-255 or 0%-100%; 0 turns backlight off)
     #[arg(short, long)]
     brightness: Option<String>,
 

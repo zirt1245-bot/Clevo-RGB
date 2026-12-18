@@ -3,7 +3,7 @@ pub mod wmi;
 
 use std::fs;
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::thread::sleep;
@@ -33,9 +33,14 @@ impl KeyboardBackend for KeyboardController {
             super::Color::Rgb(r, g, b) => (r, g, b),
         };
 
-        self.controller
+        let result = self
+            .controller
             .set_color(r, g, b)
-            .map_err(|e| format!("{:?}", e))
+            .map_err(|e| format!("{:?}", e));
+        if result.is_ok() {
+            save_state(r, g, b);
+        }
+        result
     }
 
     fn set_power(&self, on: bool) -> Result<(), String> {
@@ -45,17 +50,10 @@ impl KeyboardBackend for KeyboardController {
     }
 
     fn set_brightness(&self, level: &str) -> Result<(), String> {
-        if let Ok(num) = level.parse::<u8>() {
-            if (1..=4).contains(&num) {
-                self.controller
-                    .set_brightness(num)
-                    .map_err(|e| format!("{:?}", e))
-            } else {
-                Err("Brightness on Windows: 1 (min) to 4 (max)".to_string())
-            }
-        } else {
-            Err("Invalid brightness value".to_string())
-        }
+        let value = parse_brightness(level)?;
+        self.controller
+            .set_brightness(value)
+            .map_err(|e| format!("{:?}", e))
     }
 
     fn set_background_rainbow(&self, on: bool) -> Result<(), String> {
@@ -118,9 +116,61 @@ impl KeyboardBackend for KeyboardController {
     }
 
     fn restore_state(&self) -> Result<(), String> {
-        println!("in developened");
-        Ok(())
+        match load_state()? {
+            Some((r, g, b)) => self
+                .controller
+                .set_color(r, g, b)
+                .map_err(|e| format!("{:?}", e)),
+            None => {
+                println!("No saved color state found; nothing to restore");
+                Ok(())
+            }
+        }
     }
+}
+
+pub(crate) fn data_dir() -> PathBuf {
+    std::env::var_os("ProgramData")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+        .join("Clevo-RGB")
+}
+
+pub(crate) fn state_file_path() -> PathBuf {
+    data_dir().join("state.txt")
+}
+
+fn parse_state(content: &str) -> Result<(u8, u8, u8), String> {
+    let parts: Vec<&str> = content.split_whitespace().collect();
+    if parts.len() != 3 {
+        return Err("Invalid state format: expected 'R G B'".to_string());
+    }
+
+    let r = parts[0].parse::<u8>().map_err(|_| "Invalid R value")?;
+    let g = parts[1].parse::<u8>().map_err(|_| "Invalid G value")?;
+    let b = parts[2].parse::<u8>().map_err(|_| "Invalid B value")?;
+    Ok((r, g, b))
+}
+
+fn load_state() -> Result<Option<(u8, u8, u8)>, String> {
+    let path = state_file_path();
+    match fs::read_to_string(&path) {
+        Ok(content) => parse_state(&content).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!(
+            "Failed to read state from {}: {}",
+            path.display(),
+            e
+        )),
+    }
+}
+
+fn save_state(r: u8, g: u8, b: u8) {
+    let path = state_file_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(&path, format!("{} {} {}", r, g, b));
 }
 
 impl KeyboardController {
@@ -241,6 +291,27 @@ impl KeyboardController {
     }
 }
 
+fn parse_brightness(input: &str) -> Result<u8, String> {
+    let input = input.trim();
+    if let Some(percent) = input.strip_suffix('%') {
+        let percent = percent
+            .parse::<f32>()
+            .map_err(|_| "Invalid brightness percentage".to_string())?;
+        if !percent.is_finite() || !(0.0..=100.0).contains(&percent) {
+            return Err("Brightness percentage must be between 0 and 100".to_string());
+        }
+        Ok(((percent / 100.0) * 255.0).round() as u8)
+    } else {
+        let value = input
+            .parse::<u16>()
+            .map_err(|_| "Invalid brightness value; use 0-255 or 0%-100%".to_string())?;
+        if value > 255 {
+            return Err("Brightness must be between 0 and 255".to_string());
+        }
+        Ok(value as u8)
+    }
+}
+
 fn is_process_running(pid: u32) -> bool {
     Command::new("tasklist")
         .args(["/FI", &format!("PID eq {}", pid)])
@@ -330,5 +401,39 @@ mod tests {
     fn test_hsv_half_brightness() {
         // v=0.5 → colors at half intensity
         assert_eq!(hsv_to_rgb(0.0, 1.0, 0.5), (127, 0, 0));
+    }
+
+    #[test]
+    fn test_parse_brightness_raw() {
+        assert_eq!(parse_brightness("0"), Ok(0));
+        assert_eq!(parse_brightness("128"), Ok(128));
+        assert_eq!(parse_brightness("255"), Ok(255));
+    }
+
+    #[test]
+    fn test_parse_brightness_percent() {
+        assert_eq!(parse_brightness("0%"), Ok(0));
+        assert_eq!(parse_brightness("50%"), Ok(128));
+        assert_eq!(parse_brightness("100%"), Ok(255));
+    }
+
+    #[test]
+    fn test_parse_brightness_invalid() {
+        assert!(parse_brightness("256").is_err());
+        assert!(parse_brightness("-1").is_err());
+        assert!(parse_brightness("101%").is_err());
+        assert!(parse_brightness("-5%").is_err());
+        assert!(parse_brightness("abc").is_err());
+    }
+
+    #[test]
+    fn test_parse_state() {
+        assert_eq!(parse_state("255 128 0"), Ok((255, 128, 0)));
+        assert_eq!(parse_state("12\t34 56\r\n"), Ok((12, 34, 56)));
+        assert!(parse_state("").is_err());
+        assert!(parse_state("1 2").is_err());
+        assert!(parse_state("1 2 3 4").is_err());
+        assert!(parse_state("256 0 0").is_err());
+        assert!(parse_state("a b c").is_err());
     }
 }
