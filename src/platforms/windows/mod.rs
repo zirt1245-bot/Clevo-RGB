@@ -71,7 +71,7 @@ impl KeyboardBackend for KeyboardController {
         };
 
         self.spawn_daemon(&[
-            "--back-breath".to_string(),
+            "--breath".to_string(),
             r.to_string(),
             g.to_string(),
             b.to_string(),
@@ -82,7 +82,7 @@ impl KeyboardBackend for KeyboardController {
         if !on {
             return self.stop_service();
         }
-        self.spawn_daemon(&["--back-christmas".to_string()])
+        self.spawn_daemon(&["--christmas".to_string()])
     }
 
     fn set_background_listen_e131(&self, on: bool) -> Result<(), String> {
@@ -97,6 +97,26 @@ impl KeyboardBackend for KeyboardController {
             return self.stop_service();
         }
         self.spawn_daemon(&["--ddp".to_string()])
+    }
+
+    fn set_background_idle(&self, on: bool, _timeout: Duration) -> Result<(), String> {
+        if on {
+            Err("Idle effect is not implemented on Windows yet".to_string())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn is_idle_daemon_running(&self) -> bool {
+        false
+    }
+
+    fn stop_idle_daemon(&self) -> Result<(), String> {
+        Err("No idle daemon running".to_string())
+    }
+
+    fn stop_effect_daemon(&self) -> Result<(), String> {
+        self.stop_service()
     }
 
     fn set_stop(&self) -> Result<(), String> {
@@ -191,7 +211,7 @@ impl KeyboardController {
         let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
 
         let child = Command::new(current_exe)
-            .arg("--internal-daemon")
+            .arg("internal-daemon")
             .args(extra_args)
             .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
             .stdin(Stdio::null())

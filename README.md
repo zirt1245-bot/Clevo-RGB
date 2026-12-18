@@ -18,9 +18,16 @@ Works on Tuxedo computers with the `tuxedo_keyboard` driver.
 
 The program writes directly to `/sys/devices/platform/tuxedo_keyboard/leds/rgb:kbd_backlight/`.
 
+`--idle` reads keyboard events from `/dev/input/event*` (evdev) and only changes the backlight
+brightness, so it can run together with any color or effect. If no keyboard devices are readable,
+add your user to the `input` group (`usermod -aG input $USER`, then re-login) or run from a local
+desktop session.
+
 ## Windows
 
 Works on Clevo laptops through WMI. You need to run the program as Administrator.
+
+The `--idle` fade-out daemon is currently implemented on Linux only.
 
 ## Device
 
@@ -46,12 +53,21 @@ Clevo-RGB --brightness 128
 Clevo-RGB --brightness 50%
 
 # Rainbow effect
-Clevo-RGB --back-rainbow
+Clevo-RGB --rainbow
 
 # Breathing effect
-Clevo-RGB --back-breath red
+Clevo-RGB --breath red
 
-# Stop effects
+# Idle fade-out: wake on any key press, fade out after 5s of inactivity
+Clevo-RGB --idle
+
+# Idle fade-out with custom timeout in seconds
+Clevo-RGB --idle 3
+
+# Idle fade-out on top of another effect (controls only brightness)
+Clevo-RGB --idle 3 --breath red
+
+# Stop effects and the idle daemon
 Clevo-RGB --stop
 
 # Listen for E1.31

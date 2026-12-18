@@ -1,6 +1,8 @@
 pub mod name_color;
 pub mod server;
 
+use std::time::Duration;
+
 #[cfg(target_os = "windows")]
 pub mod windows;
 
@@ -27,7 +29,11 @@ pub trait KeyboardBackend {
     fn set_background_christmas(&self, on: bool) -> Result<(), String>;
     fn set_background_listen_e131(&self, on: bool) -> Result<(), String>;
     fn set_background_listen_ddp(&self, on: bool) -> Result<(), String>;
+    fn set_background_idle(&self, on: bool, timeout: Duration) -> Result<(), String>;
+    fn is_idle_daemon_running(&self) -> bool;
+    fn stop_idle_daemon(&self) -> Result<(), String>;
     fn is_daemon_running(&self) -> bool;
+    fn stop_effect_daemon(&self) -> Result<(), String>;
     fn set_stop(&self) -> Result<(), String>;
     fn restore_state(&self) -> Result<(), String>;
 }

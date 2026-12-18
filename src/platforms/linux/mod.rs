@@ -1,10 +1,11 @@
+mod idle;
+mod input_monitor;
 pub mod setup;
 
 use nix::unistd::{fork, setsid, ForkResult};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread::sleep;
 use std::time::Duration;
@@ -19,6 +20,10 @@ const STATE_FILE: &str = "/var/lib/clevo-rgb-color";
 
 fn get_pid_file() -> PathBuf {
     std::env::temp_dir().join("clevo_rgb.pid")
+}
+
+fn get_idle_pid_file() -> PathBuf {
+    std::env::temp_dir().join("clevo-rgb-idle.pid")
 }
 
 pub struct KeyboardController;
@@ -107,12 +112,55 @@ impl KeyboardBackend for KeyboardController {
         })
     }
 
+    fn set_background_idle(&self, on: bool, timeout: Duration) -> Result<(), String> {
+        if !on {
+            return self.stop_idle_daemon();
+        }
+
+        if self.is_idle_daemon_running() {
+            return Err("Idle daemon already running".to_string());
+        }
+
+        // Перед созданием дочернего процесса всё проверяется синхронно, чтобы ошибки могли быть доведены до сведения пользователя
+        let initial_level = idle::read_brightness_level()?;
+        input_monitor::check_keyboards()?;
+        OpenOptions::new()
+            .write(true)
+            .open(OFF_ON)
+            .map_err(|e| format!("Failed to open {} for writing: {}", OFF_ON, e))?;
+
+        self.spawn_idle_daemon(move || idle::run_daemon(timeout, initial_level))
+    }
+
+    fn is_idle_daemon_running(&self) -> bool {
+        Self::is_pid_alive(&get_idle_pid_file())
+    }
+
+    fn stop_idle_daemon(&self) -> Result<(), String> {
+        if Self::try_stop_pid_daemon(&get_idle_pid_file(), "Idle daemon")? {
+            Ok(())
+        } else {
+            Err("No idle daemon running".to_string())
+        }
+    }
+
     fn set_stop(&self) -> Result<(), String> {
-        self.stop_daemon()
+        let main_stopped = Self::try_stop_pid_daemon(&get_pid_file(), "Daemon")?;
+        let idle_stopped = Self::try_stop_pid_daemon(&get_idle_pid_file(), "Idle daemon")?;
+
+        if main_stopped || idle_stopped {
+            Ok(())
+        } else {
+            Err("No daemon running".to_string())
+        }
     }
 
     fn is_daemon_running(&self) -> bool {
-        self.is_daemon_alive()
+        Self::is_pid_alive(&get_pid_file())
+    }
+
+    fn stop_effect_daemon(&self) -> Result<(), String> {
+        self.stop_daemon()
     }
 
     fn restore_state(&self) -> Result<(), String> {
@@ -123,8 +171,8 @@ impl KeyboardBackend for KeyboardController {
 
 impl KeyboardController {
     // Проверяет, жив ли процесс по PID. Если файл остался от мертвого процесса — удаляет его.
-    fn is_daemon_alive(&self) -> bool {
-        let Ok(pid_str) = fs::read_to_string(get_pid_file()) else {
+    fn is_pid_alive(pid_file: &Path) -> bool {
+        let Ok(pid_str) = fs::read_to_string(pid_file) else {
             return false;
         };
 
@@ -137,7 +185,7 @@ impl KeyboardController {
         }
 
         // Процесс мертв или файл поврежден — чистим за собой
-        let _ = fs::remove_file(get_pid_file());
+        let _ = fs::remove_file(pid_file);
         false
     }
 
@@ -146,24 +194,37 @@ impl KeyboardController {
     where
         F: FnOnce(),
     {
-        if self.is_daemon_alive() {
-            return Err("Background daemon already running".to_string());
+        Self::spawn_daemon_at(&get_pid_file(), "Background daemon", worker)
+    }
+
+    fn spawn_idle_daemon<F>(&self, worker: F) -> Result<(), String>
+    where
+        F: FnOnce(),
+    {
+        Self::spawn_daemon_at(&get_idle_pid_file(), "Idle daemon", worker)
+    }
+
+    fn spawn_daemon_at<F>(pid_file: &Path, label: &str, worker: F) -> Result<(), String>
+    where
+        F: FnOnce(),
+    {
+        if Self::is_pid_alive(pid_file) {
+            return Err(format!("{} already running", label));
         }
 
         match unsafe { fork() }.map_err(|_| "Fork failed".to_string())? {
             ForkResult::Parent { child } => {
-                let mut pid_file = OpenOptions::new()
+                let mut file = OpenOptions::new()
                     .write(true)
                     .create_new(true)
-                    .open(get_pid_file())
+                    .open(pid_file)
                     .map_err(|e| {
                         format!(
-                            "Failed to create PID file (daemon may already be running): {}",
-                            e
+                            "Failed to create PID file ({} may already be running): {}",
+                            label, e
                         )
                     })?;
-                writeln!(pid_file, "{}", child)
-                    .map_err(|e| format!("Failed to write PID: {}", e))?;
+                writeln!(file, "{}", child).map_err(|e| format!("Failed to write PID: {}", e))?;
                 Ok(())
             }
             ForkResult::Child => {
@@ -175,35 +236,51 @@ impl KeyboardController {
     }
 
     fn stop_daemon(&self) -> Result<(), String> {
-        if !Path::new(&get_pid_file()).exists() {
-            return Err("No daemon running".to_string());
+        if Self::try_stop_pid_daemon(&get_pid_file(), "Daemon")? {
+            Ok(())
+        } else {
+            Err("No daemon running".to_string())
+        }
+    }
+
+    fn try_stop_pid_daemon(pid_file: &Path, label: &str) -> Result<bool, String> {
+        if !pid_file.exists() {
+            return Ok(false);
         }
 
-        let pid_str = fs::read_to_string(get_pid_file())
-            .map_err(|e| format!("Failed to read PID file: {}", e))?;
-        let pid = pid_str
-            .trim()
-            .parse::<u32>()
-            .map_err(|_| "Invalid PID file".to_string())?;
+        let pid_str = fs::read_to_string(pid_file)
+            .map_err(|e| format!("Failed to read PID file {}: {}", pid_file.display(), e))?;
+        let pid = match pid_str.trim().parse::<u32>() {
+            Ok(pid) => pid,
+            Err(_) => {
+                let _ = fs::remove_file(pid_file);
+                return Err("Invalid PID file".to_string());
+            }
+        };
 
         // Проверяем, жив ли процесс, перед отправкой сигнала
-        let check = Command::new("kill").arg("-0").arg(pid.to_string()).output();
-        if let Ok(output) = check {
-            if !output.status.success() {
+        match Command::new("kill").arg("-0").arg(pid.to_string()).output() {
+            Ok(output) if !output.status.success() => {
                 // Процесс уже мёртв — просто чистим PID-файл
-                let _ = fs::remove_file(get_pid_file());
-                return Err("No daemon running".to_string());
+                let _ = fs::remove_file(pid_file);
+                return Ok(false);
             }
+            Err(e) => return Err(format!("Failed to check {} (PID {}): {}", label, pid, e)),
+            _ => {}
         }
 
-        Command::new("kill")
+        let status = Command::new("kill")
             .arg(pid.to_string())
-            .output()
-            .map_err(|e| format!("Failed to kill daemon: {}", e))?;
+            .status()
+            .map_err(|e| format!("Failed to kill {} (PID {}): {}", label, pid, e))?;
 
-        fs::remove_file(get_pid_file()).ok();
-        println!("✓ Daemon stopped");
-        Ok(())
+        if !status.success() {
+            return Err(format!("Failed to stop {} (PID {})", label, pid));
+        }
+
+        let _ = fs::remove_file(pid_file);
+        println!("✓ {} stopped", label);
+        Ok(true)
     }
 }
 
