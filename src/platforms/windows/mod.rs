@@ -1,27 +1,19 @@
-pub mod keyboard;
+mod daemon;
+mod keyboard;
+mod wmi;
+
 pub mod setup;
-pub mod wmi;
 
 use std::fs;
-use std::os::windows::process::CommandExt;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::PathBuf;
 use std::thread;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use daemon::Daemon;
+
 use crate::platforms::name_color::get_color_by_name;
 use crate::platforms::KeyboardBackend;
-
-const CREATE_NO_WINDOW: u32 = 0x08000000;
-const DETACHED_PROCESS: u32 = 0x00000008;
-
-fn get_pid_file() -> String {
-    std::env::temp_dir()
-        .join("clevo_rgb.pid")
-        .to_string_lossy()
-        .to_string()
-}
 
 pub struct KeyboardController {
     controller: keyboard::KeyboardController,
@@ -59,9 +51,9 @@ impl KeyboardBackend for KeyboardController {
 
     fn set_background_rainbow(&self, on: bool) -> Result<(), String> {
         if !on {
-            return self.stop_service();
+            return Daemon::Main.stop();
         }
-        self.spawn_daemon(&[])
+        Daemon::Main.spawn(&[])
     }
 
     fn set_background_breath(&self, color: super::Color) -> Result<(), String> {
@@ -70,7 +62,7 @@ impl KeyboardBackend for KeyboardController {
             super::Color::Rgb(r, g, b) => (r, g, b),
         };
 
-        self.spawn_daemon(&[
+        Daemon::Main.spawn(&[
             "--breath".to_string(),
             r.to_string(),
             g.to_string(),
@@ -80,23 +72,23 @@ impl KeyboardBackend for KeyboardController {
 
     fn set_background_christmas(&self, on: bool) -> Result<(), String> {
         if !on {
-            return self.stop_service();
+            return Daemon::Main.stop();
         }
-        self.spawn_daemon(&["--christmas".to_string()])
+        Daemon::Main.spawn(&["--christmas".to_string()])
     }
 
     fn set_background_listen_e131(&self, on: bool) -> Result<(), String> {
         if !on {
-            return self.stop_service();
+            return Daemon::Main.stop();
         }
-        self.spawn_daemon(&["--e131".to_string()])
+        Daemon::Main.spawn(&["--e131".to_string()])
     }
 
     fn set_background_listen_ddp(&self, on: bool) -> Result<(), String> {
         if !on {
-            return self.stop_service();
+            return Daemon::Main.stop();
         }
-        self.spawn_daemon(&["--ddp".to_string()])
+        Daemon::Main.spawn(&["--ddp".to_string()])
     }
 
     fn set_background_idle(&self, on: bool, _timeout: Duration) -> Result<(), String> {
@@ -116,24 +108,15 @@ impl KeyboardBackend for KeyboardController {
     }
 
     fn stop_effect_daemon(&self) -> Result<(), String> {
-        self.stop_service()
+        Daemon::Main.stop()
     }
 
     fn set_stop(&self) -> Result<(), String> {
-        self.stop_service()
+        Daemon::Main.stop()
     }
 
     fn is_daemon_running(&self) -> bool {
-        let pid_file = get_pid_file();
-        if let Ok(pid_str) = fs::read_to_string(&pid_file) {
-            if let Ok(pid) = pid_str.trim().parse::<u32>() {
-                if is_process_running(pid) {
-                    return true;
-                }
-            }
-        }
-        let _ = fs::remove_file(&pid_file);
-        false
+        Daemon::Main.is_running()
     }
 
     fn restore_state(&self) -> Result<(), String> {
@@ -195,38 +178,6 @@ fn save_state(r: u8, g: u8, b: u8) {
 }
 
 impl KeyboardController {
-    fn spawn_daemon(&self, extra_args: &[String]) -> Result<(), String> {
-        let pid_file = get_pid_file();
-
-        if Path::new(&pid_file).exists() {
-            if let Ok(pid_str) = fs::read_to_string(&pid_file) {
-                if let Ok(pid) = pid_str.trim().parse::<u32>() {
-                    if is_process_running(pid) {
-                        return Err("Daemon already running".to_string());
-                    }
-                }
-            }
-        }
-
-        let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
-
-        let child = Command::new(current_exe)
-            .arg("internal-daemon")
-            .args(extra_args)
-            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("Failed to spawn: {}", e))?;
-
-        let pid = child.id();
-        fs::write(&pid_file, pid.to_string()).map_err(|e| format!("Failed to write PID: {}", e))?;
-
-        println!("✓ Daemon started (PID: {})", pid);
-        Ok(())
-    }
-
     pub fn run_christmas(&self) {
         let start_time = Instant::now();
         loop {
@@ -279,37 +230,6 @@ impl KeyboardController {
             thread::sleep(Duration::from_millis(16));
         }
     }
-
-    fn stop_service(&self) -> Result<(), String> {
-        let pid_file = get_pid_file();
-
-        if !Path::new(&pid_file).exists() {
-            return Err("No daemon running".to_string());
-        }
-
-        let pid_str =
-            fs::read_to_string(&pid_file).map_err(|e| format!("Failed to read PID: {}", e))?;
-
-        let pid = pid_str
-            .trim()
-            .parse::<u32>()
-            .map_err(|_| "Invalid PID file".to_string())?;
-
-        let status = Command::new("taskkill")
-            .args(["/F", "/PID", &pid.to_string()])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
-            .map_err(|e| format!("Failed to kill process: {}", e))?;
-
-        fs::remove_file(&pid_file).ok();
-
-        if status.success() {
-            println!("✓ Daemon stopped");
-            Ok(())
-        } else {
-            Err("Failed to stop daemon".to_string())
-        }
-    }
 }
 
 fn parse_brightness(input: &str) -> Result<u8, String> {
@@ -331,15 +251,6 @@ fn parse_brightness(input: &str) -> Result<u8, String> {
         }
         Ok(value as u8)
     }
-}
-
-fn is_process_running(pid: u32) -> bool {
-    Command::new("tasklist")
-        .args(["/FI", &format!("PID eq {}", pid)])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map(|output| String::from_utf8_lossy(&output.stdout).contains(&pid.to_string()))
-        .unwrap_or(false)
 }
 
 fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (u8, u8, u8) {
