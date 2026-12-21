@@ -1,6 +1,6 @@
 # Clevo-RGB
 
-Small tool to change your keyboard backlight color.
+Small tool to change your single-zone keyboard backlight color.
 
 ## What it does
 
@@ -18,10 +18,7 @@ Works on Tuxedo computers with the `tuxedo_keyboard` driver.
 
 The program writes directly to `/sys/devices/platform/tuxedo_keyboard/leds/rgb:kbd_backlight/`.
 
-`--idle` reads keyboard events from `/dev/input/event*` (evdev) and only changes the backlight
-brightness, so it can run together with any color or effect. If no keyboard devices are readable,
-add your user to the `input` group (`usermod -aG input $USER`, then re-login) or run from a local
-desktop session.
+--idle reads keyboard events from /dev/input/event* (evdev) and only changes the backlight brightness, so it can run together with any color or effect. (Requires logging out and back in after running install so input group permissions take effect.)
 
 ## Windows
 
@@ -31,7 +28,7 @@ The `--idle` fade-out daemon is currently implemented on Linux only.
 
 ## Device
 
-Tested on **GIGABYTE G6X9KG** only, but should work on other Clevo-based devices that support the `CLEVO_GET` interface.
+Tested on **GIGABYTE G6X9KG** only, but should work on other Clevo-based devices with single-zone RGB keyboards that support the `CLEVO_GET` interface. Multi-zone and per-key RGB keyboards are not supported.
 
 ## Usage
 

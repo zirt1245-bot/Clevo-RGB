@@ -64,6 +64,24 @@ pub fn install() -> Result<(), String> {
     run_cmd("udevadm", &["control", "--reload-rules"])?;
     run_cmd("udevadm", &["trigger", "--subsystem-match=leds"])?;
 
+    println!("4. Configuring input group for --idle mode...");
+    if let Ok(sudo_user) = std::env::var("SUDO_USER") {
+        if !sudo_user.is_empty() && sudo_user != "root" {
+            match run_cmd("usermod", &["-aG", "input", &sudo_user]) {
+                Ok(_) => println!(
+                    "   Added user '{}' to 'input' group (re-login required).",
+                    sudo_user
+                ),
+                Err(e) => eprintln!(
+                    "   Warning: could not add '{}' to 'input' group: {}",
+                    sudo_user, e
+                ),
+            }
+        }
+    } else {
+        println!("   Note: run `sudo usermod -aG input $USER` to use --idle without root.");
+    }
+
     println!("✓ Clevo-RGB installation completed successfully!");
     Ok(())
 }

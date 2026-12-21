@@ -91,13 +91,13 @@ struct Cli {
     ddp: bool,
 
     /// Show all available colors
-    #[arg(long)]
+    #[arg(long, short)]
     list_colors: bool,
 }
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Install service, permissions and autostart
+    /// Install service, input group, permissions and autostart
     Install,
 
     /// Remove service and autostart
