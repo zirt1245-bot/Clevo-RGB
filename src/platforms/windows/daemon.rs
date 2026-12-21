@@ -9,15 +9,23 @@ const DETACHED_PROCESS: u32 = 0x00000008;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Daemon {
     Main,
+    Idle,
 }
 
 impl Daemon {
     fn pid_file(self) -> PathBuf {
-        std::env::temp_dir().join("clevo_rgb.pid")
+        let name = match self {
+            Daemon::Main => "clevo_rgb.pid",
+            Daemon::Idle => "clevo-rgb-idle.pid",
+        };
+        std::env::temp_dir().join(name)
     }
 
     fn label(self) -> &'static str {
-        "Daemon"
+        match self {
+            Daemon::Main => "Daemon",
+            Daemon::Idle => "Idle daemon",
+        }
     }
 
     pub fn is_running(self) -> bool {
@@ -28,8 +36,13 @@ impl Daemon {
         spawn_at(extra_args, &self.pid_file(), self.label())
     }
 
-    pub fn stop(self) -> Result<(), String> {
-        stop_service(&self.pid_file(), self.label())
+    // Ok(true) — процесс остановлен, Ok(false) — демон не был запущен.
+    pub fn stop(self) -> Result<bool, String> {
+        let stopped = stop_service(&self.pid_file(), self.label())?;
+        if stopped {
+            println!("✓ {} stopped", self.label());
+        }
+        Ok(stopped)
     }
 }
 
@@ -78,9 +91,9 @@ fn spawn_at(extra_args: &[String], pid_file: &Path, label: &str) -> Result<(), S
     Ok(())
 }
 
-fn stop_service(pid_file: &Path, label: &str) -> Result<(), String> {
+fn stop_service(pid_file: &Path, label: &str) -> Result<bool, String> {
     if !pid_file.exists() {
-        return Err(format!("No {} running", label));
+        return Ok(false);
     }
 
     let pid_str = fs::read_to_string(pid_file)
@@ -94,6 +107,12 @@ fn stop_service(pid_file: &Path, label: &str) -> Result<(), String> {
         }
     };
 
+    // Процесс уже мёртв — просто чистим PID-файл.
+    if !is_process_running(pid) {
+        let _ = fs::remove_file(pid_file);
+        return Ok(false);
+    }
+
     let status = Command::new("taskkill")
         .args(["/F", "/PID", &pid.to_string()])
         .creation_flags(CREATE_NO_WINDOW)
@@ -105,8 +124,7 @@ fn stop_service(pid_file: &Path, label: &str) -> Result<(), String> {
     }
 
     let _ = fs::remove_file(pid_file);
-    println!("✓ {} stopped", label);
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -132,10 +150,7 @@ mod tests {
     fn missing_pid_file_is_not_running() {
         let path = temp_pid_file("missing");
         assert!(!is_service_alive(&path));
-        assert_eq!(
-            stop_service(&path, "Test"),
-            Err("No Test running".to_string())
-        );
+        assert_eq!(stop_service(&path, "Test"), Ok(false));
     }
 
     #[test]
@@ -144,7 +159,10 @@ mod tests {
 
         fs::write(&path, "not-a-pid").unwrap();
         assert!(!is_service_alive(&path));
-        assert!(!path.exists(), "is_service_alive should remove a corrupt file");
+        assert!(
+            !path.exists(),
+            "is_service_alive should remove a corrupt file"
+        );
 
         fs::write(&path, "not-a-pid").unwrap();
         assert_eq!(
@@ -175,11 +193,11 @@ mod tests {
         assert!(!path.exists());
 
         write_pid(&path, dead_pid);
-        assert_eq!(
-            stop_service(&path, "Test"),
-            Err(format!("Failed to stop Test (PID {})", dead_pid))
+        assert_eq!(stop_service(&path, "Test"), Ok(false));
+        assert!(
+            !path.exists(),
+            "stop_service should remove a stale PID file"
         );
-        let _ = fs::remove_file(&path);
     }
 
     #[test]
@@ -219,7 +237,7 @@ mod tests {
             .unwrap();
         write_pid(&path, child.id());
 
-        assert_eq!(stop_service(&path, "Test"), Ok(()));
+        assert_eq!(stop_service(&path, "Test"), Ok(true));
         assert!(!path.exists());
 
         let status = child.wait().unwrap();
@@ -232,6 +250,11 @@ mod tests {
             Daemon::Main.pid_file(),
             std::env::temp_dir().join("clevo_rgb.pid")
         );
+        assert_eq!(
+            Daemon::Idle.pid_file(),
+            std::env::temp_dir().join("clevo-rgb-idle.pid")
+        );
         assert_eq!(Daemon::Main.label(), "Daemon");
+        assert_eq!(Daemon::Idle.label(), "Idle daemon");
     }
 }

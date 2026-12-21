@@ -1,4 +1,5 @@
 mod daemon;
+mod idle;
 mod keyboard;
 mod wmi;
 
@@ -51,7 +52,7 @@ impl KeyboardBackend for KeyboardController {
 
     fn set_background_rainbow(&self, on: bool) -> Result<(), String> {
         if !on {
-            return Daemon::Main.stop();
+            return self.stop_daemon();
         }
         Daemon::Main.spawn(&[])
     }
@@ -72,47 +73,65 @@ impl KeyboardBackend for KeyboardController {
 
     fn set_background_christmas(&self, on: bool) -> Result<(), String> {
         if !on {
-            return Daemon::Main.stop();
+            return self.stop_daemon();
         }
         Daemon::Main.spawn(&["--christmas".to_string()])
     }
 
     fn set_background_listen_e131(&self, on: bool) -> Result<(), String> {
         if !on {
-            return Daemon::Main.stop();
+            return self.stop_daemon();
         }
         Daemon::Main.spawn(&["--e131".to_string()])
     }
 
     fn set_background_listen_ddp(&self, on: bool) -> Result<(), String> {
         if !on {
-            return Daemon::Main.stop();
+            return self.stop_daemon();
         }
         Daemon::Main.spawn(&["--ddp".to_string()])
     }
 
-    fn set_background_idle(&self, on: bool, _timeout: Duration) -> Result<(), String> {
-        if on {
-            Err("Idle effect is not implemented on Windows yet".to_string())
-        } else {
-            Ok(())
+    fn set_background_idle(&self, on: bool, timeout: Duration) -> Result<(), String> {
+        if !on {
+            return self.stop_idle_daemon();
         }
+
+        if Daemon::Idle.is_running() {
+            return Err("Idle daemon already running".to_string());
+        }
+
+        // Проверяем установку хука синхронно, чтобы ошибка дошла до пользователя.
+        idle::check_keyboard_hook()?;
+
+        Daemon::Idle.spawn(&["--idle-ms".to_string(), timeout.as_millis().to_string()])
     }
 
     fn is_idle_daemon_running(&self) -> bool {
-        false
+        Daemon::Idle.is_running()
     }
 
     fn stop_idle_daemon(&self) -> Result<(), String> {
-        Err("No idle daemon running".to_string())
+        if Daemon::Idle.stop()? {
+            Ok(())
+        } else {
+            Err("No idle daemon running".to_string())
+        }
     }
 
     fn stop_effect_daemon(&self) -> Result<(), String> {
-        Daemon::Main.stop()
+        self.stop_daemon()
     }
 
     fn set_stop(&self) -> Result<(), String> {
-        Daemon::Main.stop()
+        let main_stopped = Daemon::Main.stop()?;
+        let idle_stopped = Daemon::Idle.stop()?;
+
+        if main_stopped || idle_stopped {
+            Ok(())
+        } else {
+            Err("No daemon running".to_string())
+        }
     }
 
     fn is_daemon_running(&self) -> bool {
@@ -229,6 +248,22 @@ impl KeyboardController {
 
             thread::sleep(Duration::from_millis(16));
         }
+    }
+
+    fn stop_daemon(&self) -> Result<(), String> {
+        if Daemon::Main.stop()? {
+            Ok(())
+        } else {
+            Err("No daemon running".to_string())
+        }
+    }
+
+    pub fn run_idle(&self, timeout: Duration) -> Result<(), String> {
+        idle::run_daemon(timeout, idle::MAX_BRIGHTNESS, |level| {
+            self.controller
+                .set_brightness(level)
+                .map_err(|e| format!("{:?}", e))
+        })
     }
 }
 

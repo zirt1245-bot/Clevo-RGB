@@ -24,8 +24,6 @@ The program writes directly to `/sys/devices/platform/tuxedo_keyboard/leds/rgb:k
 
 Works on Clevo laptops through WMI. You need to run the program as Administrator.
 
-The `--idle` fade-out daemon is currently implemented on Linux only.
-
 ## Device
 
 Tested on **GIGABYTE G6X9KG** only, but should work on other Clevo-based devices with single-zone RGB keyboards that support the `CLEVO_GET` interface. Multi-zone and per-key RGB keyboards are not supported.

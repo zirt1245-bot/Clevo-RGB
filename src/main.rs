@@ -116,6 +116,8 @@ enum Commands {
         christmas: bool,
         #[arg(long, num_args = 0..=3, default_missing_value = "white")]
         breath: Option<Vec<String>>,
+        #[arg(long)]
+        idle_ms: Option<u64>,
     },
 }
 
@@ -195,6 +197,7 @@ fn main() {
             ddp,
             christmas,
             breath,
+            idle_ms,
         }) => {
             if e131 {
                 if let Err(e) = run_e131_server("127.0.0.1:5568", |r, g, b| {
@@ -222,6 +225,12 @@ fn main() {
                         std::process::exit(1);
                     }
                 }
+            } else if let Some(ms) = idle_ms {
+                if let Err(e) = kb.run_idle(Duration::from_millis(ms)) {
+                    eprintln!("✗ Error in idle daemon: {}", e);
+                    std::process::exit(1);
+                }
+                return;
             } else {
                 kb.run_rainbow();
             }
@@ -311,8 +320,10 @@ fn main() {
 
     // Idle-демон (второй, независимый от основного демона эффектов)
     if let Some(timeout) = cli.idle {
-        if let Err(e) = kb.set_background_idle(true, timeout) {
-            eprintln!("✗ Error starting idle daemon: {}", e);
+        if check_and_stop_idle_daemon(&kb) {
+            if let Err(e) = kb.set_background_idle(true, timeout) {
+                eprintln!("✗ Error starting idle daemon: {}", e);
+            }
         }
     }
 
