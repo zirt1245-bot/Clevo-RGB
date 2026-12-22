@@ -6,92 +6,103 @@ use std::time::Duration;
 const E131_HEADER_ID: &[u8; 12] = b"ASC-E1.17\0\0\0";
 const MAX_DRAIN_PER_PASS: usize = 128;
 
+type ColorParser = fn(&[u8]) -> Option<(u8, u8, u8)>;
+
+/// Non-blocking UDP server that turns incoming E1.31/DDP packets into color updates.
+///
+/// `poll` returns `Ok(true)` if at least one datagram was processed during the
+/// pass, so callers can decide whether to sleep or keep polling.
+pub struct UdpColorServer {
+    socket: UdpSocket,
+    buf: Vec<u8>,
+    last_rgb: Option<(u8, u8, u8)>,
+    parse: ColorParser,
+}
+
+impl UdpColorServer {
+    pub fn e131(bind_addr: &str) -> io::Result<Self> {
+        Self::bind(bind_addr, 640, parse_e131_packet)
+    }
+
+    pub fn ddp(bind_addr: &str) -> io::Result<Self> {
+        Self::bind(bind_addr, 2048, parse_ddp_packet)
+    }
+
+    fn bind(bind_addr: &str, buf_size: usize, parse: ColorParser) -> io::Result<Self> {
+        let socket = UdpSocket::bind(bind_addr)?;
+        socket.set_nonblocking(true)?;
+        Ok(Self {
+            socket,
+            buf: vec![0u8; buf_size],
+            last_rgb: None,
+            parse,
+        })
+    }
+
+    /// Drains pending packets without blocking and applies the last valid color
+    /// only when it differs from the previously applied one.
+    pub fn poll<F>(&mut self, mut apply_color: F) -> io::Result<bool>
+    where
+        F: FnMut(u8, u8, u8),
+    {
+        let parse = self.parse;
+
+        let (len, _addr) = match self.socket.recv_from(&mut self.buf) {
+            Ok(received) => received,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+            Err(e) => return Err(e),
+        };
+
+        // First packet of the pass plus everything already queued.
+        // Keep the last valid color and discard intermediate frames.
+        let mut latest_rgb = parse(&self.buf[..len]);
+
+        for _ in 0..MAX_DRAIN_PER_PASS {
+            match self.socket.recv_from(&mut self.buf) {
+                Ok((len, _addr)) => {
+                    if let Some(rgb) = parse(&self.buf[..len]) {
+                        latest_rgb = Some(rgb);
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) => return Err(e),
+            }
+        }
+
+        if let Some(rgb) = latest_rgb {
+            if self.last_rgb != Some(rgb) {
+                apply_color(rgb.0, rgb.1, rgb.2);
+                self.last_rgb = Some(rgb);
+            }
+        }
+
+        Ok(true)
+    }
+}
+
+#[allow(dead_code)]
 pub fn run_e131_server<F>(bind_addr: &str, mut apply_color: F) -> io::Result<()>
 where
     F: FnMut(u8, u8, u8),
 {
-    let socket = UdpSocket::bind(bind_addr)?;
-    socket.set_nonblocking(true)?;
-
-    let mut buf = [0u8; 640];
-    let mut last_rgb: Option<(u8, u8, u8)> = None;
-
+    let mut server = UdpColorServer::e131(bind_addr)?;
     loop {
-        let (len, _addr) = match socket.recv_from(&mut buf) {
-            Ok(received) => received,
-            // Пакетов пока нет — короткая пауза, чтобы не жечь CPU вхолостую
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                sleep(Duration::from_millis(1));
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
-
-        // Первый пакет за проход + всё, что уже успело накопиться.
-        // Оставляем последний валидный цвет, остальные кадры отбрасываем.
-        let mut latest_rgb = parse_e131_packet(&buf[..len]);
-
-        for _ in 0..MAX_DRAIN_PER_PASS {
-            match socket.recv_from(&mut buf) {
-                Ok((len, _addr)) => {
-                    if let Some(rgb) = parse_e131_packet(&buf[..len]) {
-                        latest_rgb = Some(rgb);
-                    }
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) => return Err(e),
-            }
-        }
-
-        // Обновляем подсветку только если итоговый цвет реально изменился
-        if let Some(rgb) = latest_rgb {
-            if last_rgb != Some(rgb) {
-                apply_color(rgb.0, rgb.1, rgb.2);
-                last_rgb = Some(rgb);
-            }
+        if !server.poll(&mut apply_color)? {
+            // No packets yet — short pause so we don't burn CPU idling.
+            sleep(Duration::from_millis(1));
         }
     }
 }
 
+#[allow(dead_code)]
 pub fn run_ddp_server<F>(bind_addr: &str, mut apply_color: F) -> io::Result<()>
 where
     F: FnMut(u8, u8, u8),
 {
-    let socket = UdpSocket::bind(bind_addr)?;
-    socket.set_nonblocking(true)?;
-
-    let mut buf = [0u8; 2048];
-    let mut last_rgb: Option<(u8, u8, u8)> = None;
-
+    let mut server = UdpColorServer::ddp(bind_addr)?;
     loop {
-        let (len, _addr) = match socket.recv_from(&mut buf) {
-            Ok(received) => received,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                sleep(Duration::from_millis(1));
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
-
-        let mut latest_rgb = parse_ddp_packet(&buf[..len]);
-
-        for _ in 0..MAX_DRAIN_PER_PASS {
-            match socket.recv_from(&mut buf) {
-                Ok((len, _addr)) => {
-                    if let Some(rgb) = parse_ddp_packet(&buf[..len]) {
-                        latest_rgb = Some(rgb);
-                    }
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) => return Err(e),
-            }
-        }
-
-        if let Some(rgb) = latest_rgb {
-            if last_rgb != Some(rgb) {
-                apply_color(rgb.0, rgb.1, rgb.2);
-                last_rgb = Some(rgb);
-            }
+        if !server.poll(&mut apply_color)? {
+            sleep(Duration::from_millis(1));
         }
     }
 }

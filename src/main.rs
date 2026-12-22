@@ -277,7 +277,7 @@ fn main() {
     // Эффекты/Демоны --------------------------------------
 
     // Радуга
-    if cli.rainbow && check_and_stop_daemon(&kb) {
+    if cli.rainbow {
         if let Err(e) = kb.set_background_rainbow(true) {
             eprintln!("✗ Error setting background: {}", e);
         }
@@ -285,34 +285,32 @@ fn main() {
 
     // Дыхание с готовым цветом или RGB\HEX
     if let Some(args) = &cli.breath {
-        if check_and_stop_daemon(&kb) {
-            match parse_color_args(args) {
-                Ok(color) => {
-                    if let Err(e) = kb.set_background_breath(color) {
-                        eprintln!("❌ Error setting background breath: {}", e);
-                    }
+        match parse_color_args(args) {
+            Ok(color) => {
+                if let Err(e) = kb.set_background_breath(color) {
+                    eprintln!("❌ Error setting background breath: {}", e);
                 }
-                Err(e) => eprintln!("❌ Error: {}", e),
             }
+            Err(e) => eprintln!("❌ Error: {}", e),
         }
     }
 
     // Рождественский эффект (временно)
-    if cli.christmas && check_and_stop_daemon(&kb) {
+    if cli.christmas {
         if let Err(e) = kb.set_background_christmas(true) {
             eprintln!("✗ Error setting background: {}", e)
         }
     }
 
     // Слушать E1.31 протокол
-    if cli.e131 && check_and_stop_daemon(&kb) {
+    if cli.e131 {
         if let Err(e) = kb.set_background_listen_e131(true) {
             eprintln!("✗ Error setting background E1.31: {}", e)
         }
     }
 
     // Слушать DPP протокол
-    if cli.ddp && check_and_stop_daemon(&kb) {
+    if cli.ddp {
         if let Err(e) = kb.set_background_listen_ddp(true) {
             eprintln!("✗ Error setting background DDP: {}", e)
         }
@@ -320,10 +318,8 @@ fn main() {
 
     // Idle-демон (второй, независимый от основного демона эффектов)
     if let Some(timeout) = cli.idle {
-        if check_and_stop_idle_daemon(&kb) {
-            if let Err(e) = kb.set_background_idle(true, timeout) {
-                eprintln!("✗ Error starting idle daemon: {}", e);
-            }
+        if let Err(e) = kb.set_background_idle(true, timeout) {
+            eprintln!("✗ Error starting idle daemon: {}", e);
         }
     }
 

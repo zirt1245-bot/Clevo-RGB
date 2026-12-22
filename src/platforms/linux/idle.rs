@@ -1,7 +1,11 @@
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use super::daemon::Daemon;
 use super::input_monitor;
 use super::OFF_ON;
 
@@ -40,6 +44,16 @@ impl Activity {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.last_press_ms = press_ms.saturating_add(1);
+        state.generation = state.generation.wrapping_add(1);
+        self.changed.notify_all();
+    }
+
+    /// Wakes waiters without marking a key press (used for socket commands).
+    fn notify(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.generation = state.generation.wrapping_add(1);
         self.changed.notify_all();
     }
@@ -158,20 +172,94 @@ impl IdleFade {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IdleRequest {
+    SetTimeout(Duration),
+}
+
+impl IdleRequest {
+    fn parse(line: &str) -> Result<Self, String> {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        match parts.as_slice() {
+            ["timeout", value] => {
+                let seconds = value
+                    .parse::<f64>()
+                    .map_err(|_| format!("Invalid timeout '{}'", value))?;
+                if !seconds.is_finite() || seconds <= 0.0 {
+                    return Err("Timeout must be a positive number of seconds".to_string());
+                }
+                if seconds > 86_400.0 {
+                    return Err("Timeout must not exceed 86400 seconds".to_string());
+                }
+                Ok(IdleRequest::SetTimeout(Duration::from_secs_f64(seconds)))
+            }
+            _ => Err(format!("Unknown command '{}'", line)),
+        }
+    }
+}
+
+fn handle_client(mut stream: UnixStream, tx: Sender<IdleRequest>, activity: Arc<Activity>) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let Ok(cloned) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(cloned);
+    let mut line = String::new();
+    if reader.read_line(&mut line).is_err() {
+        return;
+    }
+
+    let response = match IdleRequest::parse(line.trim()) {
+        Ok(request) => match tx.send(request) {
+            Ok(()) => {
+                activity.notify();
+                "ok\n".to_string()
+            }
+            Err(_) => "error: idle daemon is stopping\n".to_string(),
+        },
+        Err(e) => format!("error: {}\n", e),
+    };
+    let _ = stream.write_all(response.as_bytes());
+}
+
 // Idle-демон: слушает клавиатуру через evdev и управляет только яркостью (OFF_ON),
 // не трогая цвет в LED. Может работать поверх любого цвета или другого эффекта.
 pub(super) fn run_daemon(timeout: Duration, initial_level: u8) -> ! {
+    let sock_path = Daemon::Idle.socket_path();
+    let _ = fs::remove_file(&sock_path);
+    let listener = match UnixListener::bind(&sock_path) {
+        Ok(listener) => listener,
+        Err(e) => {
+            eprintln!(
+                "✗ Failed to bind idle daemon socket {}: {}",
+                sock_path.display(),
+                e
+            );
+            std::process::exit(1);
+        }
+    };
+
     let start = Instant::now();
     // 1 = «нажатие в t=0»: на старте подсветка активна и плавно идёт к текущему/полному уровню.
     let activity = Arc::new(Activity::new(1));
-    let activity_for_listener = Arc::clone(&activity);
+    let press_activity = Arc::clone(&activity);
     input_monitor::spawn_listeners(
         start,
-        Arc::new(move |press_ms| activity_for_listener.mark_press(press_ms)),
+        Arc::new(move |press_ms| press_activity.mark_press(press_ms)),
     );
 
+    let (tx, rx) = mpsc::channel::<IdleRequest>();
+    let listener_activity = Arc::clone(&activity);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let tx = tx.clone();
+            let activity = Arc::clone(&listener_activity);
+            std::thread::spawn(move || handle_client(stream, tx, activity));
+        }
+    });
+
     let mut fade = IdleFade::from_level(initial_level);
-    let cfg = FadeConfig {
+    let mut cfg = FadeConfig {
         timeout,
         ..FadeConfig::default()
     };
@@ -180,6 +268,12 @@ pub(super) fn run_daemon(timeout: Duration, initial_level: u8) -> ! {
     let mut last_sent: Option<u8> = None;
 
     loop {
+        while let Ok(request) = rx.try_recv() {
+            match request {
+                IdleRequest::SetTimeout(new_timeout) => cfg.timeout = new_timeout,
+            }
+        }
+
         let now = Instant::now();
         let dt = now.saturating_duration_since(last_frame);
         last_frame = now;
@@ -205,13 +299,15 @@ pub(super) fn run_daemon(timeout: Duration, initial_level: u8) -> ! {
             // Active or still fading: run at frame cadence (a key press wakes us early).
             activity.wait_for_timeout(FRAME_INTERVAL);
         } else {
-            // Fully faded out and idle: no polling at all, sleep until a key press.
+            // Fully faded out and idle: no polling at all, sleep until a key press
+            // or a socket command changes the timeout.
             activity.wait_for_change(generation);
             // Do not count the parked time as a fade-in frame.
             last_frame = Instant::now();
         }
     }
 
+    let _ = fs::remove_file(&sock_path);
     std::process::exit(0);
 }
 
@@ -386,5 +482,99 @@ mod tests {
 
         assert!((big.brightness() - capped.brightness()).abs() < 1e-6);
         assert!(big.brightness() < 1.0);
+    }
+
+    #[test]
+    fn parses_timeout_command() {
+        assert_eq!(
+            IdleRequest::parse("timeout 5"),
+            Ok(IdleRequest::SetTimeout(Duration::from_secs(5)))
+        );
+        assert_eq!(
+            IdleRequest::parse("  timeout   2.5  "),
+            Ok(IdleRequest::SetTimeout(Duration::from_secs_f64(2.5)))
+        );
+
+        for bad in [
+            "",
+            "timeout",
+            "timeout 0",
+            "timeout -1",
+            "timeout abc",
+            "timeout NaN",
+            "timeout inf",
+            "timeout 999999",
+            "unknown 5",
+        ] {
+            assert!(
+                IdleRequest::parse(bad).is_err(),
+                "expected '{bad}' to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn notify_wakes_parked_waiter_without_counting_press() {
+        let activity = Arc::new(Activity::new(1));
+        activity.mark_press(10);
+        let (_, generation) = activity.snapshot();
+
+        let notifier = Arc::clone(&activity);
+        let handle = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(30));
+            notifier.notify();
+        });
+
+        let started = Instant::now();
+        activity.wait_for_change(generation);
+        let elapsed = started.elapsed();
+        handle.join().unwrap();
+
+        assert!(elapsed >= Duration::from_millis(20));
+        assert!(elapsed < Duration::from_secs(1));
+        assert_eq!(
+            activity.snapshot().0,
+            11,
+            "notify must not change last press"
+        );
+    }
+
+    #[test]
+    fn socket_client_sends_timeout_update() {
+        use std::io::Read;
+
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let activity = Arc::new(Activity::new(1));
+        let (tx, rx) = mpsc::channel();
+        let handle = thread::spawn(move || handle_client(server, tx, activity));
+
+        writeln!(client, "timeout 3.5").unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+
+        assert_eq!(response.trim(), "ok");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+            IdleRequest::SetTimeout(Duration::from_secs_f64(3.5))
+        );
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn socket_client_gets_error_for_bad_command() {
+        use std::io::Read;
+
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let activity = Arc::new(Activity::new(1));
+        let (tx, rx) = mpsc::channel();
+        let handle = thread::spawn(move || handle_client(server, tx, activity));
+
+        writeln!(client, "timeout 0").unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+
+        assert!(response.trim().starts_with("error:"));
+        assert!(rx.try_recv().is_err());
+        handle.join().unwrap();
     }
 }
