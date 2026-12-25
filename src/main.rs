@@ -1,8 +1,8 @@
 mod platforms;
 
 use clap::builder::styling::{AnsiColor, Effects, Styles};
-use clap::Parser;
 use clap::Subcommand;
+use clap::{Parser, ValueEnum};
 use platforms::backend;
 use platforms::Color;
 use platforms::KeyboardBackend;
@@ -25,6 +25,17 @@ fn help_styles() -> Styles {
         .usage(AnsiColor::Yellow.on_default() | Effects::BOLD)
         .literal(AnsiColor::Green.on_default() | Effects::BOLD)
         .placeholder(AnsiColor::Cyan.on_default())
+}
+
+// Профили производительности
+#[derive(Debug, Clone, Copy, ValueEnum)]
+#[repr(i32)]
+pub enum PerfProfile {
+    Quiet = 0,
+    #[value(name = "power_saving")]
+    PowerSaving = 1,
+    Performance = 2,
+    Entertainment = 3,
 }
 
 #[derive(Parser, Debug)]
@@ -93,6 +104,10 @@ struct Cli {
     /// Show all available colors
     #[arg(long, short)]
     list_colors: bool,
+
+    /// /// Change profile mode [default: entertainment]
+    #[arg(long, num_args = 0..=1, value_enum, require_equals = false, default_missing_value = "entertainment", value_name = "PROFILE")]
+    profile: Option<PerfProfile>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -238,6 +253,8 @@ fn main() {
         _ => {}
     }
 
+    // TODO: вынести все led опции в отдельную субкоманду
+
     // Включить или выключить
     if cli.off {
         if check_and_stop_daemon(&kb) && check_and_stop_idle_daemon(&kb) {
@@ -316,7 +333,7 @@ fn main() {
         }
     }
 
-    // Idle-демон (второй, независимый от основного демона эффектов)
+    // Idle-демон
     if let Some(timeout) = cli.idle {
         if let Err(e) = kb.set_background_idle(true, timeout) {
             eprintln!("✗ Error starting idle daemon: {}", e);
@@ -330,6 +347,14 @@ fn main() {
         }
     }
     // --------------------------------
+
+    if let Some(value) = cli.profile {
+        if let Err(e) = kb.set_profile_ec(value) {
+            eprintln!("✗ Error setting profile: {}", e);
+        } else {
+            println!("✓ Profile set to: {:?}", value);
+        }
+    }
 }
 
 fn parse_color_args(args: &[String]) -> Result<Color<'_>, String> {

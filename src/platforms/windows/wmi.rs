@@ -104,7 +104,6 @@ impl WmiConnection {
             let class = class_obj.ok_or_else(|| Error::new(E_FAIL, "CLEVO_GET class not found"))?;
 
             // 7. ОДИН раз достаём сигнатуру SetKBLED и создаём шаблон параметров.
-            //    Всё это раньше выполнялось на каждый вызов invoke_kb.
             let kb_method = BSTR::from(METHOD_KB);
             let mut in_params_def: Option<IWbemClassObject> = None;
             let mut out_params_def: Option<IWbemClassObject> = None;
@@ -134,7 +133,7 @@ impl WmiConnection {
             // Единственная изменяемая часть на каждый кадр.
             self.kb_in_params.Put(&self.data_name, 0, &val, 0)?;
 
-            // Сам вызов прошивки. GetMethod/SpawnInstance здесь больше нет.
+            // Сам вызов прошивки
             self.services.ExecMethod(
                 &self.instance_path,
                 &self.kb_method,

@@ -3,6 +3,8 @@ pub mod server;
 
 use std::time::Duration;
 
+use crate::PerfProfile;
+
 #[cfg(target_os = "windows")]
 pub mod windows;
 
@@ -36,4 +38,5 @@ pub trait KeyboardBackend {
     fn stop_effect_daemon(&self) -> Result<(), String>;
     fn set_stop(&self) -> Result<(), String>;
     fn restore_state(&self) -> Result<(), String>;
+    fn set_profile_ec(&self, profile: PerfProfile) -> Result<(), String>;
 }

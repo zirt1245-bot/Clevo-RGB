@@ -1,5 +1,8 @@
+// TODO: все root команды положить в демон
+
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -81,24 +84,25 @@ impl Request {
 }
 
 impl Daemon {
-    // путь к pid
+    // Путь к pid
     fn pid_file(self) -> PathBuf {
         let name = match self {
             Daemon::Main => "clevo_rgb.pid",
             Daemon::Idle => "clevo-rgb-idle.pid",
         };
-        std::env::temp_dir().join(name)
+        Path::new("/run").join(name)
     }
 
-    // путь к сокету
+    // Путь к сокету
     pub fn socket_path(self) -> PathBuf {
         let name = match self {
             Daemon::Main => "clevo_rgb.sock",
             Daemon::Idle => "clevo-rgb-idle.sock",
         };
-        std::env::temp_dir().join(name)
+        Path::new("/run").join(name)
     }
 
+    // Плашки
     fn label(self) -> &'static str {
         match self {
             Daemon::Main => "Daemon",
@@ -106,10 +110,12 @@ impl Daemon {
         }
     }
 
+    // Запущен ли?
     pub fn is_running(self) -> bool {
         is_pid_alive(&self.pid_file())
     }
 
+    // Спавн демона
     pub fn spawn<F>(self, worker: F) -> Result<(), String>
     where
         F: FnOnce(),
@@ -119,6 +125,16 @@ impl Daemon {
 
     // Ok(true) — процесс остановлен, Ok(false) — демон не был запущен.
     pub fn stop(self) -> Result<bool, String> {
+        // 1. Сначала пробуем попросить демона завершиться по-хорошему через сокет (работает без sudo)
+        if let Ok(resp) = self.send_command("stop") {
+            if resp == "ok" {
+                let _ = fs::remove_file(self.pid_file());
+                let _ = fs::remove_file(self.socket_path());
+                println!("✓ {} stopped", self.label());
+                return Ok(true);
+            }
+        }
+        // 2. Fallback: если сокет не отвечает, пробуем добить по PID (сработает, если есть права)
         let stopped = try_stop(&self.pid_file(), self.label())?;
         if stopped {
             let _ = fs::remove_file(self.socket_path());
@@ -178,10 +194,8 @@ fn is_pid_alive(pid_file: &Path) -> bool {
     };
 
     if let Ok(pid) = pid_str.trim().parse::<u32>() {
-        if let Ok(output) = Command::new("kill").arg("-0").arg(pid.to_string()).output() {
-            if output.status.success() {
-                return true;
-            }
+        if Path::new(&format!("/proc/{}", pid)).exists() {
+            return true;
         }
     }
 
@@ -203,11 +217,17 @@ where
                 .write(true)
                 .create_new(true)
                 .open(pid_file)
-                .map_err(|e| {
-                    format!(
-                        "Failed to create PID file ({} may already be running): {}",
-                        label, e
-                    )
+                .map_err(|e| match e.kind() {
+                    std::io::ErrorKind::PermissionDenied => {
+                        format!(
+                            "Permission denied creating PID file for {} (try running with sudo)",
+                            label
+                        )
+                    }
+                    std::io::ErrorKind::AlreadyExists => {
+                        format!("{} is already running (PID file exists)", label)
+                    }
+                    _ => format!("Failed to create PID file for {}: {}", label, e),
                 })?;
             writeln!(file, "{}", child).map_err(|e| format!("Failed to write PID: {}", e))?;
             Ok(())
@@ -442,6 +462,12 @@ pub fn run_main_daemon(initial_mode: EffectMode) -> ! {
         }
     };
 
+    if let Err(e) = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o666)) {
+        eprintln!("✗ Failed to set socket permissions: {}", e);
+        let _ = fs::remove_file(&sock_path);
+        std::process::exit(1);
+    }
+
     let (tx, rx) = mpsc::channel::<Request>();
     let accept_tx = tx.clone();
     std::thread::spawn(move || {
@@ -502,6 +528,7 @@ pub fn run_main_daemon(initial_mode: EffectMode) -> ! {
     }
 
     let _ = fs::remove_file(&sock_path);
+    let _ = fs::remove_file(Daemon::Main.pid_file());
     std::process::exit(0);
 }
 
@@ -605,14 +632,14 @@ mod tests {
     }
 
     #[test]
-    fn main_daemon_keeps_legacy_pid_file_name() {
+    fn main_daemon_uses_run_pid_file() {
         assert_eq!(
             Daemon::Main.pid_file(),
-            std::env::temp_dir().join("clevo_rgb.pid")
+            Path::new("/run").join("clevo_rgb.pid")
         );
         assert_eq!(
             Daemon::Idle.pid_file(),
-            std::env::temp_dir().join("clevo-rgb-idle.pid")
+            Path::new("/run").join("clevo-rgb-idle.pid")
         );
     }
 

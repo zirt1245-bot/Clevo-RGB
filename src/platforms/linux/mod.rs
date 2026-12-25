@@ -2,6 +2,7 @@ mod daemon;
 mod idle;
 mod input_monitor;
 pub mod setup;
+mod tuxedo_io;
 
 use std::fs;
 use std::fs::OpenOptions;
@@ -9,12 +10,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::name_color::get_color_by_name;
+use crate::platforms::linux::tuxedo_io::TUXEDO_IO;
 use crate::platforms::{Color, KeyboardBackend};
+use crate::PerfProfile;
 use daemon::{run_main_daemon, Daemon, EffectMode};
 
 pub const LED: &str =
     "/sys/devices/platform/tuxedo_keyboard/leds/rgb:kbd_backlight/multi_intensity";
-const OFF_ON: &str = "/sys/devices/platform/tuxedo_keyboard/leds/rgb:kbd_backlight/brightness";
+const BRIGHTNESS: &str = "/sys/devices/platform/tuxedo_keyboard/leds/rgb:kbd_backlight/brightness";
 const STATE_FILE: &str = "/var/lib/clevo-rgb-color";
 
 pub struct KeyboardController;
@@ -31,9 +34,10 @@ impl KeyboardBackend for KeyboardController {
         fs::write(LED, &color_str).map_err(|e| format!("Failed to write color: {}", e))
     }
 
+    // TODO: добавить в state_file яркость, при включении проверять яркость в файле и от туда уже включать заданую яркость
     fn set_power(&self, on: bool) -> Result<(), String> {
         let value = if on { "255" } else { "0" };
-        fs::write(OFF_ON, value).map_err(|e| format!("Failed to set power: {}", e))
+        fs::write(BRIGHTNESS, value).map_err(|e| format!("Failed to set power: {}", e))
     }
 
     fn set_brightness(&self, level: &str) -> Result<(), String> {
@@ -53,7 +57,7 @@ impl KeyboardBackend for KeyboardController {
         };
 
         let final_brightness = (new_brightness.min(255)) as u8;
-        fs::write(OFF_ON, final_brightness.to_string())
+        fs::write(BRIGHTNESS, final_brightness.to_string())
             .map_err(|e| format!("Failed to set brightness: {}", e))
     }
 
@@ -107,10 +111,14 @@ impl KeyboardBackend for KeyboardController {
         input_monitor::check_keyboards()?;
         OpenOptions::new()
             .write(true)
-            .open(OFF_ON)
-            .map_err(|e| format!("Failed to open {} for writing: {}", OFF_ON, e))?;
+            .open(BRIGHTNESS)
+            .map_err(|e| format!("Failed to open {} for writing: {}", BRIGHTNESS, e))?;
 
         Daemon::Idle.spawn(move || idle::run_daemon(timeout, initial_level))
+    }
+
+    fn set_profile_ec(&self, profile: PerfProfile) -> Result<(), String> {
+        tuxedo_io::profile_ec(profile)
     }
 
     fn is_idle_daemon_running(&self) -> bool {
@@ -189,9 +197,13 @@ pub fn init_backend() -> Result<KeyboardController, String> {
     println!("Checking Tuxedo Driver...");
 
     if !Path::new(LED).exists() {
-        return Err("❌ Backlight control file not found.\n\
+        return Err("✗ Backlight control file not found.\n\
              Install Tuxedo Linux Driver or check if /sys paths are accessible"
             .to_string());
+    }
+
+    if !Path::new(TUXEDO_IO).exists() {
+        return Err("✗ Tuxedo I/O interface (/dev/tuxedo_io) not found. Make sure the tuxedo_io kernel module is loaded.".to_string());
     }
 
     println!("Tuxedo Driver detected");

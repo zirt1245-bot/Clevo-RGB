@@ -15,6 +15,7 @@ use daemon::Daemon;
 
 use crate::platforms::name_color::get_color_by_name;
 use crate::platforms::KeyboardBackend;
+use crate::PerfProfile;
 
 pub struct KeyboardController {
     controller: keyboard::KeyboardController,
@@ -149,6 +150,11 @@ impl KeyboardBackend for KeyboardController {
                 Ok(())
             }
         }
+    }
+
+    fn set_profile_ec(&self, profile: PerfProfile) -> Result<(), String> {
+        println!("in developened");
+        Ok(())
     }
 }
 
