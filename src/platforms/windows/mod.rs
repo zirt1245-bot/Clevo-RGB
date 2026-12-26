@@ -11,9 +11,9 @@ use std::time::Duration;
 
 use daemon::Daemon;
 
-use crate::platforms::commands::EffectMode;
+use crate::platforms::commands::{parse_brightness, Commands, EffectMode, Request};
 use crate::platforms::name_color::get_color_by_name;
-use crate::platforms::KeyboardBackend;
+use crate::platforms::Backend;
 use crate::PerfProfile;
 
 pub use daemon::run_daemon_from_env;
@@ -22,7 +22,7 @@ pub struct KeyboardController {
     controller: controller::KeyboardController,
 }
 
-impl KeyboardBackend for KeyboardController {
+impl Backend for KeyboardController {
     fn set_color(&self, color: super::Color) -> Result<(), String> {
         let (r, g, b) = match color {
             super::Color::Name(name) => get_color_by_name(name).map_err(|e| e.to_string())?,
@@ -37,6 +37,19 @@ impl KeyboardBackend for KeyboardController {
             save_state(r, g, b);
         }
         result
+    }
+
+    fn run_command(&self, command: Commands) -> Result<(), String> {
+        if Daemon::Main.is_running() {
+            let response = Daemon::Main.send_command(&command.to_command())?;
+            if response == "ok" {
+                return Ok(());
+            }
+            return Err(response);
+        }
+
+        ensure_admin()?;
+        Daemon::Main.spawn_request(Request::Command(command))
     }
 
     fn set_power(&self, on: bool) -> Result<(), String> {
@@ -116,10 +129,6 @@ impl KeyboardBackend for KeyboardController {
         }
     }
 
-    fn stop_effect_daemon(&self) -> Result<(), String> {
-        self.stop_daemon()
-    }
-
     fn set_stop(&self) -> Result<(), String> {
         let main_stopped = Daemon::Main.stop()?;
         let idle_stopped = Daemon::Idle.stop()?;
@@ -129,10 +138,6 @@ impl KeyboardBackend for KeyboardController {
         } else {
             Err("No daemon running".to_string())
         }
-    }
-
-    fn is_daemon_running(&self) -> bool {
-        Daemon::Main.is_running()
     }
 
     fn restore_state(&self) -> Result<(), String> {
@@ -205,11 +210,7 @@ impl KeyboardController {
             return Daemon::Main.switch_mode(mode);
         }
 
-        let is_admin = unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 };
-        if !is_admin {
-            return Err("Administrator privileges are required to start the daemon\n".to_string());
-        }
-
+        ensure_admin()?;
         Daemon::Main.spawn_effect(mode)
     }
 
@@ -222,24 +223,12 @@ impl KeyboardController {
     }
 }
 
-fn parse_brightness(input: &str) -> Result<u8, String> {
-    let input = input.trim();
-    if let Some(percent) = input.strip_suffix('%') {
-        let percent = percent
-            .parse::<f32>()
-            .map_err(|_| "Invalid brightness percentage".to_string())?;
-        if !percent.is_finite() || !(0.0..=100.0).contains(&percent) {
-            return Err("Brightness percentage must be between 0 and 100".to_string());
-        }
-        Ok(((percent / 100.0) * 255.0).round() as u8)
+fn ensure_admin() -> Result<(), String> {
+    let is_admin = unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 };
+    if is_admin {
+        Ok(())
     } else {
-        let value = input
-            .parse::<u16>()
-            .map_err(|_| "Invalid brightness value; use 0-255 or 0%-100%".to_string())?;
-        if value > 255 {
-            return Err("Brightness must be between 0 and 255".to_string());
-        }
-        Ok(value as u8)
+        Err("Administrator privileges are required to start the daemon\n".to_string())
     }
 }
 

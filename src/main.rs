@@ -4,8 +4,9 @@ use clap::builder::styling::{AnsiColor, Effects, Styles};
 use clap::Subcommand;
 use clap::{Parser, ValueEnum};
 use platforms::backend;
+use platforms::commands::{parse_brightness, Commands as BackendCommand};
+use platforms::Backend;
 use platforms::Color;
-use platforms::KeyboardBackend;
 use std::io::Write;
 use std::time::Duration;
 
@@ -26,7 +27,7 @@ fn help_styles() -> Styles {
 }
 
 // Профили производительности
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy, ValueEnum, Eq, PartialEq)]
 #[repr(i32)]
 pub enum PerfProfile {
     Quiet = 0,
@@ -43,67 +44,25 @@ pub enum PerfProfile {
     about = "Control keyboard backlight color and effects",
     styles = help_styles(),
     arg_required_else_help = true,
-    after_help = "Examples:\n  Clevo-RGB -c red\n  Clevo-RGB --breath 255 0 128\n  Clevo-RGB --idle 5\n  Clevo-RGB -b 50%\n  Clevo-RGB --list-colors",
+    after_help = {
+"Examples:
+  Led:
+    Clevo-RGB led -c red
+    Clevo-RGB led --breath 255 0 128
+    Clevo-RGB led --idle 5
+    Clevo-RGB led -b 50%
+    Clevo-RGB led --list-colors
+  Ctl:
+    Clevo-RGB --profile performance"
+    },
 )]
 struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
-
-    /// Turn backlight off
-    #[arg(long)]
-    off: bool,
-
-    /// Turn backlight on
-    #[arg(long)]
-    on: bool,
-
-    /// Set static color by name (e.g., red, random), RGB values (e.g., 255 0 0) or HEX value (e.g., FF0000 or "#FF0000") [default: white]
-    #[arg(short, long, num_args = 0..=3, value_name = "COLOR | R G B | HEX", default_missing_value = "white")]
-    color: Option<Vec<String>>,
-
-    /// Brightness (0-255 or 0%-100%; 0 turns backlight off)
-    #[arg(short, long)]
-    brightness: Option<String>,
-
-    /// Rainbow effect
-    #[arg(long)]
-    rainbow: bool,
-
-    /// Set breathing effect color by name, RGB values or HEX value [default: white]
-    #[arg(long, num_args = 0..=3, value_name = "COLOR | R G B | HEX", default_missing_value = "white")]
-    breath: Option<Vec<String>>,
-
-    /// Christmas effect
-    #[arg(long)]
-    christmas: bool,
-
-    /// Fade backlight out when idle; optional timeout in seconds [default: 5] (wake on any key press, works on top of any color or effect)
-    #[arg(
-        long,
-        num_args = 0..=1,
-        default_missing_value = "5",
-        value_name = "SECONDS",
-        value_parser = parse_idle_timeout
-    )]
-    idle: Option<Duration>,
-
-    /// Stop any background effects and the idle daemon
+    /// Stop any daemon
     #[arg(long, short)]
     stop: bool,
-
-    /// Listen E1.31 packets (127.0.0.1:5568)
-    #[arg(long)]
-    e131: bool,
-
-    /// Listen DDP packets (127.0.0.1:4048)
-    #[arg(long)]
-    ddp: bool,
-
-    /// Show all available colors
-    #[arg(long, short)]
-    list_colors: bool,
-
-    /// /// Change profile mode [default: entertainment]
+    /// Change profile mode (might not work) [default: entertainment]
     #[arg(long, num_args = 0..=1, value_enum, require_equals = false, default_missing_value = "entertainment", value_name = "PROFILE")]
     profile: Option<PerfProfile>,
 }
@@ -115,6 +74,49 @@ enum Commands {
 
     /// Remove service and autostart
     Uninstall,
+
+    /// RGB keyboard backlight
+    Led {
+        /// Turn backlight off
+        #[arg(long)]
+        off: bool,
+        /// Turn backlight on
+        #[arg(long)]
+        on: bool,
+        /// Set static color by name (e.g., red, random), RGB values (e.g., 255 0 0) or HEX value (e.g., FF0000 or "#FF0000") [default: white]
+        #[arg(short, long, num_args = 0..=3, value_name = "COLOR | R G B | HEX", default_missing_value = "white")]
+        color: Option<Vec<String>>,
+        /// Brightness (0-255 or 0%-100%; 0 turns backlight off)
+        #[arg(short, long)]
+        brightness: Option<String>,
+        /// Rainbow effect
+        #[arg(long)]
+        rainbow: bool,
+        /// Set breathing effect color by name, RGB values or HEX value [default: white]
+        #[arg(long, num_args = 0..=3, value_name = "COLOR | R G B | HEX", default_missing_value = "white")]
+        breath: Option<Vec<String>>,
+        /// Christmas effect
+        #[arg(long)]
+        christmas: bool,
+        /// Fade backlight out when idle; optional timeout in seconds [default: 5] (wake on any key press, works on top of any color or effect)
+        #[arg(
+            long,
+            num_args = 0..=1,
+            default_missing_value = "5",
+            value_name = "SECONDS",
+            value_parser = parse_idle_timeout
+        )]
+        idle: Option<Duration>,
+        /// Listen E1.31 packets (127.0.0.1:5568)
+        #[arg(long)]
+        e131: bool,
+        /// Listen DDP packets (127.0.0.1:4048)
+        #[arg(long)]
+        ddp: bool,
+        /// Show all available colors
+        #[arg(long, short)]
+        list_colors: bool,
+    },
 
     #[command(hide = true)]
     Restore,
@@ -162,12 +164,6 @@ fn main() {
         _ => {}
     }
 
-    // Показать варианты цветов
-    if cli.list_colors {
-        name_color::show_available_colors();
-        return;
-    }
-
     // Инициализация
     let kb = match backend::init_backend() {
         Ok(controller) => controller,
@@ -186,94 +182,137 @@ fn main() {
             }
             return;
         }
-        _ => {}
-    }
 
-    // TODO: вынести все led опции в отдельную субкоманду
-
-    // Включить или выключить
-    if cli.off {
-        if check_and_stop_daemon(&kb) && check_and_stop_idle_daemon(&kb) {
-            if let Err(e) = kb.set_power(false) {
-                eprintln!("✗ Error turning off: {}", e);
+        Some(Commands::Led {
+            off,
+            on,
+            color,
+            brightness,
+            rainbow,
+            breath,
+            christmas,
+            idle,
+            e131,
+            ddp,
+            list_colors,
+        }) => {
+            // Показать варианты цветов
+            if list_colors {
+                name_color::show_available_colors();
+                return;
             }
-        }
-    } else if cli.on && check_and_stop_idle_daemon(&kb) {
-        if let Err(e) = kb.set_power(true) {
-            eprintln!("✗ Error turning on: {}", e);
-        }
-    }
 
-    // Включить цвета или свой RGB\HEX
-    if let Some(args) = &cli.color {
-        if check_and_stop_daemon(&kb) {
-            match parse_color_args(args) {
-                Ok(color) => {
-                    if let Err(e) = kb.set_color(color) {
-                        eprintln!("❌ Error setting color: {}", e);
+            // Включить или выключить
+            if off {
+                if check_and_stop_idle_daemon(&kb) {
+                    if let Err(e) = kb.run_command(BackendCommand::Off) {
+                        eprintln!("✗ Error turning off: {}", e);
+                    } else {
+                        println!("Turned off");
                     }
                 }
-                Err(e) => eprintln!("❌ Error: {}", e),
-            }
-        }
-    }
-
-    // Яркость
-    if let Some(brightness_input) = cli.brightness {
-        if check_and_stop_idle_daemon(&kb) {
-            if let Err(e) = kb.set_brightness(&brightness_input) {
-                eprintln!("✗ Error: {}", e);
-            }
-        }
-    }
-
-    // Эффекты/Демоны --------------------------------------
-
-    // Радуга
-    if cli.rainbow {
-        if let Err(e) = kb.set_background_rainbow(true) {
-            eprintln!("✗ Error setting background: {}", e);
-        }
-    }
-
-    // Дыхание с готовым цветом или RGB\HEX
-    if let Some(args) = &cli.breath {
-        match parse_color_args(args) {
-            Ok(color) => {
-                if let Err(e) = kb.set_background_breath(color) {
-                    eprintln!("❌ Error setting background breath: {}", e);
+            } else if on && check_and_stop_idle_daemon(&kb) {
+                if let Err(e) = kb.run_command(BackendCommand::On) {
+                    eprintln!("✗ Error turning on: {}", e);
+                } else {
+                    println!("Turned on");
                 }
             }
-            Err(e) => eprintln!("❌ Error: {}", e),
-        }
-    }
 
-    // Рождественский эффект (временно)
-    if cli.christmas {
-        if let Err(e) = kb.set_background_christmas(true) {
-            eprintln!("✗ Error setting background: {}", e)
-        }
-    }
+            // Включить цвета или свой RGB\HEX
+            if let Some(args) = &color {
+                match resolve_color(args) {
+                    Ok((r, g, b)) => {
+                        if let Err(e) = kb.run_command(BackendCommand::Color { r, g, b }) {
+                            eprintln!("❌ Error setting color: {}", e);
+                        } else {
+                            println!("Color set to: {}", args.join(" "));
+                        }
+                    }
+                    Err(e) => eprintln!("❌ Error: {}", e),
+                }
+            }
 
-    // Слушать E1.31 протокол
-    if cli.e131 {
-        if let Err(e) = kb.set_background_listen_e131(true) {
-            eprintln!("✗ Error setting background E1.31: {}", e)
-        }
-    }
+            // Яркость
+            if let Some(brightness_input) = brightness {
+                if check_and_stop_idle_daemon(&kb) {
+                    match parse_brightness(&brightness_input) {
+                        Ok(level) => {
+                            if let Err(e) = kb.run_command(BackendCommand::Brightness(level)) {
+                                eprintln!("✗ Error: {}", e);
+                            } else {
+                                println!("Brightness set to: {}", brightness_input);
+                            }
+                        }
+                        Err(e) => eprintln!("✗ Error: {}", e),
+                    }
+                }
+            }
 
-    // Слушать DPP протокол
-    if cli.ddp {
-        if let Err(e) = kb.set_background_listen_ddp(true) {
-            eprintln!("✗ Error setting background DDP: {}", e)
-        }
-    }
+            // Эффекты --------------------------------------
 
-    // Idle-демон
-    if let Some(timeout) = cli.idle {
-        if let Err(e) = kb.set_background_idle(true, timeout) {
-            eprintln!("✗ Error starting idle daemon: {}", e);
+            // Радуга
+            if rainbow {
+                if let Err(e) = kb.set_background_rainbow(true) {
+                    eprintln!("✗ Error setting background: {}", e);
+                } else {
+                    println!("Rainbow effect started");
+                }
+            }
+
+            // Дыхание с готовым цветом или RGB\HEX
+            if let Some(args) = &breath {
+                match parse_color_args(args) {
+                    Ok(color) => {
+                        if let Err(e) = kb.set_background_breath(color) {
+                            eprintln!("✗ Error setting background breath: {}", e);
+                        } else {
+                            println!("Breath effect started ({})", args.join(" "));
+                        }
+                    }
+                    Err(e) => eprintln!("❌ Error: {}", e),
+                }
+            }
+
+            // Рождественский эффект (временно)
+            if christmas {
+                if let Err(e) = kb.set_background_christmas(true) {
+                    eprintln!("✗ Error setting background: {}", e)
+                } else {
+                    println!("Christmas effect started");
+                }
+            }
+
+            // Слушать E1.31 протокол
+            if e131 {
+                if let Err(e) = kb.set_background_listen_e131(true) {
+                    eprintln!("✗ Error setting background E1.31: {}", e)
+                } else {
+                    println!("Listening for E1.31 protocol");
+                }
+            }
+
+            // Слушать DPP протокол
+            if ddp {
+                if let Err(e) = kb.set_background_listen_ddp(true) {
+                    eprintln!("✗ Error setting background DDP: {}", e)
+                } else {
+                    println!("Listening for DDP protocol");
+                }
+            }
+
+            // Idle-демон
+            if let Some(timeout) = idle {
+                if let Err(e) = kb.set_background_idle(true, timeout) {
+                    eprintln!("✗ Error starting idle daemon: {}", e);
+                } else {
+                    println!("Idle daemon started (timeout: {:?})", timeout);
+                }
+            }
+
+            // --------------------------------
         }
+        _ => {}
     }
 
     // Остановить любой демон
@@ -282,10 +321,9 @@ fn main() {
             eprintln!("✗ Error stopping background: {}", e);
         }
     }
-    // --------------------------------
 
     if let Some(value) = cli.profile {
-        if let Err(e) = kb.set_profile_ec(value) {
+        if let Err(e) = kb.run_command(BackendCommand::Profile(value)) {
             eprintln!("✗ Error setting profile: {}", e);
         } else {
             println!("✓ Profile set to: {:?}", value);
@@ -339,29 +377,14 @@ fn is_hex_string(s: &str) -> bool {
     clean.len() == 6 && clean.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-fn check_and_stop_daemon(kb: &dyn KeyboardBackend) -> bool {
-    if kb.is_daemon_running() {
-        print!("Background daemon already running, disable it? [y/N]: ");
-        let _ = std::io::stdout().flush();
-
-        let mut input = String::new();
-        if std::io::stdin().read_line(&mut input).is_ok() {
-            let answer = input.trim().to_lowercase();
-            if answer == "y" || answer == "yes" {
-                if let Err(e) = kb.stop_effect_daemon() {
-                    eprintln!("✗ Error stopping daemon: {}", e);
-                    return false;
-                }
-                return true;
-            }
-        }
-        return false;
+fn resolve_color(args: &[String]) -> Result<(u8, u8, u8), String> {
+    match parse_color_args(args)? {
+        Color::Rgb(r, g, b) => Ok((r, g, b)),
+        Color::Name(name) => name_color::get_color_by_name(name),
     }
-
-    true
 }
 
-fn check_and_stop_idle_daemon(kb: &dyn KeyboardBackend) -> bool {
+fn check_and_stop_idle_daemon(kb: &dyn Backend) -> bool {
     if kb.is_idle_daemon_running() {
         print!("Idle daemon already running, disable it? [y/N]: ");
         let _ = std::io::stdout().flush();
@@ -387,46 +410,58 @@ fn check_and_stop_idle_daemon(kb: &dyn KeyboardBackend) -> bool {
 mod tests {
     use super::*;
 
+    fn led_args(cli: Cli) -> (Option<Duration>, Option<Vec<String>>) {
+        match cli.command {
+            Some(Commands::Led { idle, breath, .. }) => (idle, breath),
+            other => panic!("expected `led` subcommand, got {other:?}"),
+        }
+    }
+
     #[test]
     fn idle_without_value_uses_default_timeout() {
-        let cli = Cli::try_parse_from(["Clevo-RGB", "--idle"]).unwrap();
-        assert_eq!(cli.idle, Some(Duration::from_secs(5)));
+        let cli = Cli::try_parse_from(["Clevo-RGB", "led", "--idle"]).unwrap();
+        let (idle, _) = led_args(cli);
+        assert_eq!(idle, Some(Duration::from_secs(5)));
     }
 
     #[test]
     fn idle_with_explicit_timeout() {
-        let cli = Cli::try_parse_from(["Clevo-RGB", "--idle", "3"]).unwrap();
-        assert_eq!(cli.idle, Some(Duration::from_secs(3)));
+        let cli = Cli::try_parse_from(["Clevo-RGB", "led", "--idle", "3"]).unwrap();
+        assert_eq!(led_args(cli).0, Some(Duration::from_secs(3)));
 
-        let cli = Cli::try_parse_from(["Clevo-RGB", "--idle=2.5"]).unwrap();
-        assert_eq!(cli.idle, Some(Duration::from_millis(2500)));
+        let cli = Cli::try_parse_from(["Clevo-RGB", "led", "--idle=2.5"]).unwrap();
+        assert_eq!(led_args(cli).0, Some(Duration::from_millis(2500)));
     }
 
     #[test]
     fn idle_before_another_flag_keeps_default() {
-        let cli = Cli::try_parse_from(["Clevo-RGB", "--idle", "--breath", "red"]).unwrap();
-        assert_eq!(cli.idle, Some(Duration::from_secs(5)));
-        assert_eq!(cli.breath, Some(vec!["red".to_string()]));
+        let cli = Cli::try_parse_from(["Clevo-RGB", "led", "--idle", "--breath", "red"]).unwrap();
+        let (idle, breath) = led_args(cli);
+        assert_eq!(idle, Some(Duration::from_secs(5)));
+        assert_eq!(breath, Some(vec!["red".to_string()]));
     }
 
     #[test]
     fn idle_with_timeout_and_another_flag() {
-        let cli = Cli::try_parse_from(["Clevo-RGB", "--idle", "3", "--breath", "red"]).unwrap();
-        assert_eq!(cli.idle, Some(Duration::from_secs(3)));
-        assert_eq!(cli.breath, Some(vec!["red".to_string()]));
+        let cli =
+            Cli::try_parse_from(["Clevo-RGB", "led", "--idle", "3", "--breath", "red"]).unwrap();
+        let (idle, breath) = led_args(cli);
+        assert_eq!(idle, Some(Duration::from_secs(3)));
+        assert_eq!(breath, Some(vec!["red".to_string()]));
     }
 
     #[test]
     fn idle_absent_by_default() {
-        let cli = Cli::try_parse_from(["Clevo-RGB", "-c", "red"]).unwrap();
-        assert_eq!(cli.idle, None);
+        let cli = Cli::try_parse_from(["Clevo-RGB", "led", "-c", "red"]).unwrap();
+        let (idle, _) = led_args(cli);
+        assert_eq!(idle, None);
     }
 
     #[test]
     fn idle_rejects_invalid_timeout() {
         for bad in ["0", "-1", "abc", "NaN", "inf", "999999"] {
             assert!(
-                Cli::try_parse_from(["Clevo-RGB", "--idle", bad]).is_err(),
+                Cli::try_parse_from(["Clevo-RGB", "led", "--idle", bad]).is_err(),
                 "expected '{bad}' to be rejected"
             );
         }

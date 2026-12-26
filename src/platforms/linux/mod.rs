@@ -10,9 +10,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::name_color::get_color_by_name;
-use crate::platforms::commands::EffectMode;
+use crate::platforms::commands::{Commands, EffectMode, Request};
 use crate::platforms::linux::tuxedo_io::TUXEDO_IO;
-use crate::platforms::{Color, KeyboardBackend};
+use crate::platforms::{Backend, Color};
 use crate::PerfProfile;
 use daemon::{run_main_daemon, Daemon};
 
@@ -23,7 +23,7 @@ const STATE_FILE: &str = "/var/lib/clevo-rgb-color";
 
 pub struct KeyboardController;
 
-impl KeyboardBackend for KeyboardController {
+impl Backend for KeyboardController {
     fn set_color(&self, color: super::Color) -> Result<(), String> {
         let (r, g, b) = match color {
             super::Color::Name(name) => get_color_by_name(name).map_err(|e| e.to_string())?,
@@ -33,6 +33,20 @@ impl KeyboardBackend for KeyboardController {
         let color_str = format!("{} {} {}", r, g, b);
         let _ = fs::write(STATE_FILE, &color_str);
         fs::write(LED, &color_str).map_err(|e| format!("Failed to write color: {}", e))
+    }
+
+    fn run_command(&self, command: Commands) -> Result<(), String> {
+        if Daemon::Main.is_running() {
+            let response = Daemon::Main.send_command(&command.to_command())?;
+            if response == "ok" {
+                return Ok(());
+            }
+            return Err(response);
+        }
+
+        ensure_root()?;
+        let request = Request::Command(command);
+        Daemon::Main.spawn(move || run_main_daemon(request))
     }
 
     // TODO: добавить в state_file яркость, при включении проверять яркость в файле и от туда уже включать заданую яркость
@@ -145,14 +159,6 @@ impl KeyboardBackend for KeyboardController {
         }
     }
 
-    fn is_daemon_running(&self) -> bool {
-        Daemon::Main.is_running()
-    }
-
-    fn stop_effect_daemon(&self) -> Result<(), String> {
-        self.stop_daemon()
-    }
-
     fn restore_state(&self) -> Result<(), String> {
         let (r, g, b) = load_rgb()?;
         self.set_color(Color::Rgb(r, g, b))
@@ -165,11 +171,9 @@ impl KeyboardController {
             return Daemon::Main.switch_mode(mode);
         }
 
-        let is_root = unsafe { libc::geteuid() == 0 };
-        if !is_root {
-            return Err("Root privileges are required to start the daemon".to_string());
-        }
-        Daemon::Main.spawn(move || run_main_daemon(mode))
+        ensure_root()?;
+        let request = Request::SetMode(mode);
+        Daemon::Main.spawn(move || run_main_daemon(request))
     }
 
     fn stop_daemon(&self) -> Result<(), String> {
@@ -178,6 +182,15 @@ impl KeyboardController {
         } else {
             Err("No daemon running".to_string())
         }
+    }
+}
+
+fn ensure_root() -> Result<(), String> {
+    let is_root = unsafe { libc::geteuid() == 0 };
+    if is_root {
+        Ok(())
+    } else {
+        Err("Root privileges are required to start the daemon".to_string())
     }
 }
 

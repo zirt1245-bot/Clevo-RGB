@@ -1,9 +1,100 @@
 use std::time::{Duration, Instant};
 
 use crate::platforms::server::UdpColorServer;
+use crate::platforms::{Backend, Color};
+use crate::PerfProfile;
 
 pub(crate) const E131_ADDR: &str = "127.0.0.1:5568";
 pub(crate) const DDP_ADDR: &str = "127.0.0.1:4048";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Commands {
+    Off,
+    On,
+    Color { r: u8, g: u8, b: u8 },
+    Brightness(u8),
+    Profile(PerfProfile),
+}
+
+impl Commands {
+    pub fn to_command(self) -> String {
+        match self {
+            Commands::Off => "off".to_string(),
+            Commands::On => "on".to_string(),
+            Commands::Color { r, g, b } => format!("color {} {} {}", r, g, b),
+            Commands::Brightness(level) => format!("brightness {}", level),
+            Commands::Profile(profile) => format!("profile {}", profile_name(profile)),
+        }
+    }
+
+    pub fn parse(line: &str) -> Result<Self, String> {
+        let line = line.trim();
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        match parts.as_slice() {
+            ["off"] => Ok(Commands::Off),
+            ["on"] => Ok(Commands::On),
+            ["color", r, g, b] => {
+                let r = parse_channel(r, "red")?;
+                let g = parse_channel(g, "green")?;
+                let b = parse_channel(b, "blue")?;
+                Ok(Commands::Color { r, g, b })
+            }
+            ["brightness", value] => value
+                .parse::<u8>()
+                .map(Commands::Brightness)
+                .map_err(|_| format!("Invalid brightness value '{}'", value)),
+            ["profile", profile] => parse_profile(profile).map(Commands::Profile),
+            _ => Err(format!("Unknown command '{}'", line)),
+        }
+    }
+
+    /// `Off` и `Color` заменяют активный эффект статическим состоянием,
+    /// остальные команды выполняются поверх текущего эффекта.
+    pub fn stops_effect(self) -> bool {
+        matches!(self, Commands::Off | Commands::Color { .. })
+    }
+}
+
+fn profile_name(profile: PerfProfile) -> &'static str {
+    match profile {
+        PerfProfile::Quiet => "quiet",
+        PerfProfile::PowerSaving => "power_saving",
+        PerfProfile::Performance => "performance",
+        PerfProfile::Entertainment => "entertainment",
+    }
+}
+
+fn parse_profile(value: &str) -> Result<PerfProfile, String> {
+    match value {
+        "quiet" => Ok(PerfProfile::Quiet),
+        "power_saving" => Ok(PerfProfile::PowerSaving),
+        "performance" => Ok(PerfProfile::Performance),
+        "entertainment" => Ok(PerfProfile::Entertainment),
+        _ => Err(format!("Invalid profile '{}'", value)),
+    }
+}
+
+/// Парсит яркость из CLI-формата (`128`, `50%`) в значение 0..=255.
+pub fn parse_brightness(input: &str) -> Result<u8, String> {
+    let input = input.trim();
+    if let Some(percent) = input.strip_suffix('%') {
+        let percent = percent
+            .parse::<f32>()
+            .map_err(|_| "Invalid brightness percentage".to_string())?;
+        if !percent.is_finite() || !(0.0..=100.0).contains(&percent) {
+            return Err("Brightness percentage must be between 0 and 100".to_string());
+        }
+        Ok(((percent / 100.0) * 255.0).round() as u8)
+    } else {
+        let value = input
+            .parse::<u16>()
+            .map_err(|_| "Invalid brightness value; use 0-255 or 0%-100%".to_string())?;
+        if value > 255 {
+            return Err("Brightness must be between 0 and 255".to_string());
+        }
+        Ok(value as u8)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EffectMode {
@@ -51,16 +142,23 @@ fn parse_channel(value: &str, name: &str) -> Result<u8, String> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Request {
+    Command(Commands),
     SetMode(EffectMode),
     Stop,
 }
 
 impl Request {
     pub fn parse(line: &str) -> Result<Self, String> {
+        let line = line.trim();
         if line == "stop" {
-            Ok(Request::Stop)
-        } else {
-            EffectMode::parse(line).map(Request::SetMode)
+            return Ok(Request::Stop);
+        }
+
+        match line.split_whitespace().next().unwrap_or("") {
+            "off" | "on" | "color" | "brightness" | "profile" => {
+                Commands::parse(line).map(Request::Command)
+            }
+            _ => EffectMode::parse(line).map(Request::SetMode),
         }
     }
 }
@@ -163,24 +261,41 @@ impl ActiveEffect {
     }
 }
 
-/// Переключает текущий эффект и сбрасывает кэш последнего цвета.
+/// Выполняет root-команду через backend. Используется и демоном, и при
+/// локальном применении (если команда пришла в уже запущенный процесс).
+pub fn execute_command(command: Commands, kb: &dyn Backend) -> Result<(), String> {
+    match command {
+        Commands::Off => kb.set_power(false),
+        Commands::On => kb.set_power(true),
+        Commands::Color { r, g, b } => kb.set_color(Color::Rgb(r, g, b)),
+        Commands::Brightness(level) => kb.set_brightness(&level.to_string()),
+        Commands::Profile(profile) => kb.set_profile_ec(profile),
+    }
+}
+
+/// Применяет запрос к демону.
 /// Возвращает `true`, если демон должен завершиться.
 pub(crate) fn apply_request(
     request: Request,
-    active: &mut ActiveEffect,
+    active: &mut Option<ActiveEffect>,
     last_color: &mut Option<(u8, u8, u8)>,
-) -> bool {
+    kb: &dyn Backend,
+) -> Result<bool, String> {
     match request {
-        Request::Stop => true,
+        Request::Stop => Ok(true),
         Request::SetMode(mode) => {
-            match ActiveEffect::start(mode) {
-                Ok(new_effect) => {
-                    *active = new_effect;
-                    *last_color = None;
-                }
-                Err(e) => eprintln!("✗ {}", e),
+            let effect = ActiveEffect::start(mode)?;
+            *active = Some(effect);
+            *last_color = None;
+            Ok(false)
+        }
+        Request::Command(command) => {
+            if command.stops_effect() {
+                *active = None;
+                *last_color = None;
             }
-            false
+            execute_command(command, kb)?;
+            Ok(false)
         }
     }
 }
@@ -206,6 +321,8 @@ pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (u8, u8, u8) {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
 
     #[test]
@@ -257,6 +374,204 @@ mod tests {
             base_b: 50,
         };
         assert_eq!(breath.tick(start).unwrap(), Some((50, 100, 25)));
+    }
+
+    #[test]
+    fn commands_roundtrip() {
+        let commands = [
+            Commands::Off,
+            Commands::On,
+            Commands::Color { r: 1, g: 2, b: 3 },
+            Commands::Brightness(128),
+            Commands::Profile(PerfProfile::Quiet),
+            Commands::Profile(PerfProfile::PowerSaving),
+            Commands::Profile(PerfProfile::Performance),
+            Commands::Profile(PerfProfile::Entertainment),
+        ];
+
+        for command in commands {
+            assert_eq!(Commands::parse(&command.to_command()), Ok(command));
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_commands() {
+        for line in [
+            "color 1 2",
+            "color 1 2 999",
+            "color r g b",
+            "brightness 256",
+            "brightness abc",
+            "profile turbo",
+            "off extra",
+        ] {
+            assert!(
+                Commands::parse(line).is_err(),
+                "expected '{line}' to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn request_parses_commands_and_effects() {
+        assert_eq!(
+            Request::parse("color 1 2 3"),
+            Ok(Request::Command(Commands::Color { r: 1, g: 2, b: 3 }))
+        );
+        assert_eq!(
+            Request::parse("rainbow"),
+            Ok(Request::SetMode(EffectMode::Rainbow))
+        );
+        assert_eq!(Request::parse("stop"), Ok(Request::Stop));
+    }
+
+    #[test]
+    fn parses_brightness_input() {
+        assert_eq!(parse_brightness("0"), Ok(0));
+        assert_eq!(parse_brightness("128"), Ok(128));
+        assert_eq!(parse_brightness("255"), Ok(255));
+        assert_eq!(parse_brightness("50%"), Ok(128));
+        for bad in ["256", "-1", "101%", "-5%", "abc"] {
+            assert!(parse_brightness(bad).is_err());
+        }
+    }
+
+    struct MockBackend {
+        calls: RefCell<Vec<String>>,
+    }
+
+    impl MockBackend {
+        fn new() -> Self {
+            Self {
+                calls: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn record(&self, call: String) {
+            self.calls.borrow_mut().push(call);
+        }
+
+        fn take_calls(&self) -> Vec<String> {
+            self.calls.borrow().clone()
+        }
+    }
+
+    impl Backend for MockBackend {
+        fn set_color(&self, color: Color) -> Result<(), String> {
+            let call = match color {
+                Color::Name(name) => format!("color name {}", name),
+                Color::Rgb(r, g, b) => format!("color {} {} {}", r, g, b),
+            };
+            self.record(call);
+            Ok(())
+        }
+
+        fn run_command(&self, command: Commands) -> Result<(), String> {
+            execute_command(command, self)
+        }
+
+        fn set_power(&self, on: bool) -> Result<(), String> {
+            self.record(format!("power {}", on));
+            Ok(())
+        }
+
+        fn set_brightness(&self, level: &str) -> Result<(), String> {
+            self.record(format!("brightness {}", level));
+            Ok(())
+        }
+
+        fn set_background_rainbow(&self, _on: bool) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn set_background_breath(&self, _color: Color) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn set_background_christmas(&self, _on: bool) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn set_background_listen_e131(&self, _on: bool) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn set_background_listen_ddp(&self, _on: bool) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn set_background_idle(&self, _on: bool, _timeout: Duration) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn is_idle_daemon_running(&self) -> bool {
+            false
+        }
+
+        fn stop_idle_daemon(&self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn set_stop(&self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn restore_state(&self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn set_profile_ec(&self, profile: PerfProfile) -> Result<(), String> {
+            self.record(format!("profile {:?}", profile));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn off_and_color_stop_active_effect() {
+        for (command, expected_call) in [
+            (Commands::Off, "power false"),
+            (Commands::Color { r: 1, g: 2, b: 3 }, "color 1 2 3"),
+        ] {
+            let kb = MockBackend::new();
+            let mut active = Some(ActiveEffect::Rainbow {
+                start: Instant::now(),
+            });
+            let mut last_color = Some((255, 255, 255));
+
+            assert_eq!(
+                apply_request(Request::Command(command), &mut active, &mut last_color, &kb),
+                Ok(false)
+            );
+            assert!(active.is_none());
+            assert_eq!(last_color, None);
+            assert_eq!(kb.take_calls(), vec![expected_call.to_string()]);
+        }
+    }
+
+    #[test]
+    fn other_commands_keep_active_effect() {
+        for (command, expected_call) in [
+            (Commands::On, "power true"),
+            (Commands::Brightness(128), "brightness 128"),
+            (
+                Commands::Profile(PerfProfile::Performance),
+                "profile Performance",
+            ),
+        ] {
+            let kb = MockBackend::new();
+            let mut active = Some(ActiveEffect::Rainbow {
+                start: Instant::now(),
+            });
+            let mut last_color = Some((255, 255, 255));
+
+            assert_eq!(
+                apply_request(Request::Command(command), &mut active, &mut last_color, &kb),
+                Ok(false)
+            );
+            assert!(active.is_some());
+            assert_eq!(last_color, Some((255, 255, 255)));
+            assert_eq!(kb.take_calls(), vec![expected_call.to_string()]);
+        }
     }
 
     #[test]

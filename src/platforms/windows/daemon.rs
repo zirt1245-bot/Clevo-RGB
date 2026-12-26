@@ -28,7 +28,7 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 const DETACHED_PROCESS: u32 = 0x00000008;
 
 const DAEMON_ROLE_ENV: &str = "CLEVO_RGB_DAEMON_ROLE";
-const DAEMON_MODE_ENV: &str = "CLEVO_RGB_DAEMON_MODE";
+const DAEMON_REQUEST_ENV: &str = "CLEVO_RGB_DAEMON_REQUEST";
 const DAEMON_IDLE_MS_ENV: &str = "CLEVO_RGB_DAEMON_IDLE_MS";
 
 const PIPE_NAME: &str = r"\\.\pipe\clevo_rgb";
@@ -62,13 +62,22 @@ impl Daemon {
         is_service_alive(&self.pid_file())
     }
 
-    pub fn spawn_effect(self, mode: EffectMode) -> Result<(), String> {
+    pub fn spawn_request(self, request: Request) -> Result<(), String> {
         debug_assert_eq!(self, Daemon::Main);
+        let command = match request {
+            Request::Command(command) => command.to_command(),
+            Request::SetMode(mode) => mode.to_command(),
+            Request::Stop => "stop".to_string(),
+        };
         let envs = [
             (DAEMON_ROLE_ENV, "main".to_string()),
-            (DAEMON_MODE_ENV, mode.to_command()),
+            (DAEMON_REQUEST_ENV, command),
         ];
         spawn_at(&envs, &self.pid_file(), self.label())
+    }
+
+    pub fn spawn_effect(self, mode: EffectMode) -> Result<(), String> {
+        self.spawn_request(Request::SetMode(mode))
     }
 
     pub fn spawn_idle(self, timeout: Duration) -> Result<(), String> {
@@ -132,17 +141,17 @@ pub fn run_daemon_from_env() -> Option<i32> {
 
     let code = match role.as_str() {
         "main" => {
-            let mode = match std::env::var(DAEMON_MODE_ENV)
+            let request = match std::env::var(DAEMON_REQUEST_ENV)
                 .ok()
-                .and_then(|value| EffectMode::parse(&value).ok())
+                .and_then(|value| Request::parse(&value).ok())
             {
-                Some(mode) => mode,
+                Some(request) => request,
                 None => {
-                    eprintln!("✗ Invalid {} value", DAEMON_MODE_ENV);
+                    eprintln!("✗ Invalid {} value", DAEMON_REQUEST_ENV);
                     return Some(1);
                 }
             };
-            run_main_daemon(mode)
+            run_main_daemon(request)
         }
         "idle" => {
             let timeout_ms = match std::env::var(DAEMON_IDLE_MS_ENV)
@@ -185,7 +194,7 @@ fn cleanup_main_daemon() {
     let _ = fs::remove_file(Daemon::Main.pid_file());
 }
 
-pub fn run_main_daemon(initial_mode: EffectMode) -> ! {
+pub fn run_main_daemon(initial_request: Request) -> ! {
     // Сначала поднимаем pipe: клиент сможет подключиться и поставить команду
     // в очередь, пока WMI-контроллер ещё инициализируется.
     let rx = match start_pipe_server() {
@@ -205,54 +214,77 @@ pub fn run_main_daemon(initial_mode: EffectMode) -> ! {
             std::process::exit(1);
         }
     };
+    let kb = super::KeyboardController { controller };
 
-    let mut active = match ActiveEffect::start(initial_mode) {
-        Ok(effect) => effect,
+    let mut active: Option<ActiveEffect> = None;
+    let mut last_color: Option<(u8, u8, u8)> = None;
+
+    match apply_request(initial_request, &mut active, &mut last_color, &kb) {
+        Ok(false) => {}
+        Ok(true) => {
+            cleanup_main_daemon();
+            std::process::exit(0);
+        }
         Err(e) => {
             eprintln!("✗ {}", e);
             cleanup_main_daemon();
             std::process::exit(1);
         }
-    };
-    let mut last_color: Option<(u8, u8, u8)> = None;
+    }
 
     loop {
         let mut stop = false;
         while let Ok(request) = rx.try_recv() {
-            if apply_request(request, &mut active, &mut last_color) {
-                stop = true;
-                break;
+            match apply_request(request, &mut active, &mut last_color, &kb) {
+                Ok(true) => {
+                    stop = true;
+                    break;
+                }
+                Ok(false) => {}
+                Err(e) => eprintln!("✗ {}", e),
             }
         }
         if stop {
             break;
         }
 
-        match active.tick(Instant::now()) {
-            Ok(Some(color)) => {
-                if last_color != Some(color) {
-                    if let Err(e) = controller.set_color(color.0, color.1, color.2) {
-                        eprintln!("✗ Error writing LED: {:?}", e);
-                        break;
+        if let Some(effect) = active.as_mut() {
+            match effect.tick(Instant::now()) {
+                Ok(Some(color)) => {
+                    if last_color != Some(color) {
+                        if let Err(e) = kb.controller.set_color(color.0, color.1, color.2) {
+                            eprintln!("✗ Error writing LED: {:?}", e);
+                            break;
+                        }
+                        last_color = Some(color);
                     }
-                    last_color = Some(color);
                 }
-            }
-            Ok(None) => {}
-            Err(e) => {
-                eprintln!("✗ {}", e);
-                break;
-            }
-        }
-
-        match rx.recv_timeout(active.frame_interval()) {
-            Ok(request) => {
-                if apply_request(request, &mut active, &mut last_color) {
+                Ok(None) => {}
+                Err(e) => {
+                    eprintln!("✗ {}", e);
                     break;
                 }
             }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
+        }
+
+        let request = match active.as_ref() {
+            Some(effect) => match rx.recv_timeout(effect.frame_interval()) {
+                Ok(request) => Some(request),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            },
+            None => match rx.recv() {
+                Ok(request) => Some(request),
+                Err(_) => break,
+            },
+        };
+
+        if let Some(request) = request {
+            match apply_request(request, &mut active, &mut last_color, &kb) {
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(e) => eprintln!("✗ {}", e),
+            }
         }
     }
 
@@ -478,7 +510,7 @@ fn spawn_at(envs: &[(&str, String)], pid_file: &Path, label: &str) -> Result<(),
     let mut command = Command::new(current_exe);
     command
         .env_remove(DAEMON_ROLE_ENV)
-        .env_remove(DAEMON_MODE_ENV)
+        .env_remove(DAEMON_REQUEST_ENV)
         .env_remove(DAEMON_IDLE_MS_ENV);
     for (key, value) in envs {
         command.env(key, value);

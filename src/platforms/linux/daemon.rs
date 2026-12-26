@@ -1,5 +1,3 @@
-// TODO: все root команды положить в демон
-
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -12,7 +10,7 @@ use std::time::{Duration, Instant};
 use nix::unistd::{fork, setsid, ForkResult};
 
 use crate::platforms::commands::{apply_request, ActiveEffect, EffectMode, Request};
-use crate::platforms::linux::LED;
+use crate::platforms::linux::{KeyboardController, LED};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Daemon {
@@ -232,19 +230,31 @@ fn handle_client(mut stream: UnixStream, tx: Sender<Request>) {
         return;
     }
 
-    let response = match Request::parse(line.trim()) {
-        Ok(request) => match tx.send(request) {
-            Ok(()) => "ok\n".to_string(),
-            Err(_) => "error: daemon is stopping\n".to_string(),
-        },
-        Err(e) => format!("error: {}\n", e),
-    };
-    let _ = stream.write_all(response.as_bytes());
+    match Request::parse(line.trim()) {
+        Ok(request @ Request::Stop) => {
+            // Сначала отвечаем, потом будим главный цикл: он может сразу
+            // завершить процесс, не успев отправить ответ.
+            let _ = stream.write_all(b"ok\n");
+            let _ = stream.flush();
+            let _ = tx.send(request);
+        }
+        Ok(request) => {
+            let response = match tx.send(request) {
+                Ok(()) => "ok\n".to_string(),
+                Err(_) => "error: daemon is stopping\n".to_string(),
+            };
+            let _ = stream.write_all(response.as_bytes());
+        }
+        Err(e) => {
+            let response = format!("error: {}\n", e);
+            let _ = stream.write_all(response.as_bytes());
+        }
+    }
 }
 
-// Один главный демон: держит Unix-сокет для смены эффектов и крутит активный
-// эффект в одном потоке (вместо отдельного процесса на каждый эффект).
-pub fn run_main_daemon(initial_mode: EffectMode) -> ! {
+// Один главный демон: держит Unix-сокет для смены эффектов и выполнения
+// root-команд и крутит активный эффект в одном потоке
+pub fn run_main_daemon(initial_request: Request) -> ! {
     let sock_path = Daemon::Main.socket_path();
     let _ = fs::remove_file(&sock_path);
 
@@ -275,53 +285,78 @@ pub fn run_main_daemon(initial_mode: EffectMode) -> ! {
         }
     });
 
-    let mut active = match ActiveEffect::start(initial_mode) {
-        Ok(effect) => effect,
+    let kb = KeyboardController;
+    let mut active: Option<ActiveEffect> = None;
+    let mut last_color: Option<(u8, u8, u8)> = None;
+
+    match apply_request(initial_request, &mut active, &mut last_color, &kb) {
+        Ok(false) => {}
+        Ok(true) => {
+            let _ = fs::remove_file(&sock_path);
+            let _ = fs::remove_file(Daemon::Main.pid_file());
+            std::process::exit(0);
+        }
         Err(e) => {
             eprintln!("✗ {}", e);
             let _ = fs::remove_file(&sock_path);
+            let _ = fs::remove_file(Daemon::Main.pid_file());
             std::process::exit(1);
         }
-    };
-    let mut last_color: Option<(u8, u8, u8)> = None;
+    }
 
     loop {
         let mut stop = false;
         while let Ok(request) = rx.try_recv() {
-            if apply_request(request, &mut active, &mut last_color) {
-                stop = true;
-                break;
+            match apply_request(request, &mut active, &mut last_color, &kb) {
+                Ok(true) => {
+                    stop = true;
+                    break;
+                }
+                Ok(false) => {}
+                Err(e) => eprintln!("✗ {}", e),
             }
         }
         if stop {
             break;
         }
 
-        match active.tick(Instant::now()) {
-            Ok(Some(color)) => {
-                if last_color != Some(color) {
-                    if let Err(e) = write_led(color.0, color.1, color.2) {
-                        eprintln!("✗ {}", e);
-                        break;
+        if let Some(effect) = active.as_mut() {
+            match effect.tick(Instant::now()) {
+                Ok(Some(color)) => {
+                    if last_color != Some(color) {
+                        if let Err(e) = write_led(color.0, color.1, color.2) {
+                            eprintln!("✗ {}", e);
+                            break;
+                        }
+                        last_color = Some(color);
                     }
-                    last_color = Some(color);
                 }
-            }
-            Ok(None) => {}
-            Err(e) => {
-                eprintln!("✗ {}", e);
-                break;
-            }
-        }
-
-        match rx.recv_timeout(active.frame_interval()) {
-            Ok(request) => {
-                if apply_request(request, &mut active, &mut last_color) {
+                Ok(None) => {}
+                Err(e) => {
+                    eprintln!("✗ {}", e);
                     break;
                 }
             }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
+        }
+
+        let request = match active.as_ref() {
+            Some(effect) => match rx.recv_timeout(effect.frame_interval()) {
+                Ok(request) => Some(request),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            },
+            None => match rx.recv() {
+                Ok(request) => Some(request),
+                Err(_) => break,
+            },
+        };
+
+        if let Some(request) = request {
+            match apply_request(request, &mut active, &mut last_color, &kb) {
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(e) => eprintln!("✗ {}", e),
+            }
         }
     }
 

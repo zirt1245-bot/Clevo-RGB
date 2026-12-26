@@ -4,6 +4,7 @@ pub mod server;
 
 use std::time::Duration;
 
+use self::commands::Commands;
 use crate::PerfProfile;
 
 #[cfg(target_os = "windows")]
@@ -23,8 +24,9 @@ pub enum Color<'a> {
     Rgb(u8, u8, u8),
 }
 
-pub trait KeyboardBackend {
+pub trait Backend {
     fn set_color(&self, color: Color) -> Result<(), String>;
+    fn run_command(&self, command: Commands) -> Result<(), String>;
     fn set_power(&self, on: bool) -> Result<(), String>;
     fn set_brightness(&self, level: &str) -> Result<(), String>;
     fn set_background_rainbow(&self, on: bool) -> Result<(), String>;
@@ -35,8 +37,6 @@ pub trait KeyboardBackend {
     fn set_background_idle(&self, on: bool, timeout: Duration) -> Result<(), String>;
     fn is_idle_daemon_running(&self) -> bool;
     fn stop_idle_daemon(&self) -> Result<(), String>;
-    fn is_daemon_running(&self) -> bool;
-    fn stop_effect_daemon(&self) -> Result<(), String>;
     fn set_stop(&self) -> Result<(), String>;
     fn restore_state(&self) -> Result<(), String>;
     fn set_profile_ec(&self, profile: PerfProfile) -> Result<(), String>;

@@ -18,7 +18,7 @@ Works on Tuxedo computers with the `tuxedo_keyboard` driver.
 
 The program writes directly to `/sys/devices/platform/tuxedo_keyboard/leds/rgb:kbd_backlight/`.
 
---idle reads keyboard events from /dev/input/event* (evdev) and only changes the backlight brightness, so it can run together with any color or effect. (Requires logging out and back in after running install so input group permissions take effect.)
+--idle reads keyboard events from /dev/input/event* (evdev) and only changes the backlight brightness, so it can run together with any color or effect.
 
 ## Windows
 
@@ -31,45 +31,49 @@ Tested on **GIGABYTE G6X9KG** only, but should work on other Clevo-based devices
 ## Usage
 
 ```bash
-# Set color by RGB values
-Clevo-RGB -c 255 100 50
+# Set color by RGB or HEX values
+Clevo-RGB led -c 255 100 50
+Clevo-RGB led -c FFFFFF
 
 # Set color by name
-Clevo-RGB --color red
+Clevo-RGB led --color red
 
 # Turn off
-Clevo-RGB --off
+Clevo-RGB led --off
 
 # Turn on
-Clevo-RGB --on
+Clevo-RGB led --on
 
 # Brightness (0-255 or 0-100%; 0 turns the backlight off)
-Clevo-RGB --brightness 128
-Clevo-RGB --brightness 50%
+Clevo-RGB led --brightness 128
+Clevo-RGB led --brightness 50%
 
 # Rainbow effect
-Clevo-RGB --rainbow
+Clevo-RGB led --rainbow
 
 # Breathing effect
-Clevo-RGB --breath red
+Clevo-RGB led --breath red
 
 # Idle fade-out: wake on any key press, fade out after 5s of inactivity
-Clevo-RGB --idle
+Clevo-RGB led --idle
 
 # Idle fade-out with custom timeout in seconds
-Clevo-RGB --idle 3
+Clevo-RGB led --idle 3
 
 # Idle fade-out on top of another effect (controls only brightness)
-Clevo-RGB --idle 3 --breath red
+Clevo-RGB led --idle 3 --breath red
 
 # Stop effects and the idle daemon
 Clevo-RGB --stop
 
 # Listen for E1.31
-Clevo-RGB --e131
+Clevo-RGB led --e131
 
 # Listen for DDP
-Clevo-RGB --ddp
+Clevo-RGB led --ddp
+
+# Change profile mode
+Clevo-RGB --profile performance
 ```
 
 ## Driver info
@@ -119,13 +123,13 @@ cargo build --release
 
 ### Linux
 
-Install the binary to /usr/local/bin/ and set up systemd service and udev rules:
+Install the binary to /usr/local/bin/ and set up a systemd service to restore the color on boot:
 
 ```bash
 sudo ./target/release/Clevo-RGB install
 ```
 
-To remove the binary, service, and udev rules:
+To remove the binary, state, and service:
 
 ```bash
 sudo Clevo-RGB uninstall
