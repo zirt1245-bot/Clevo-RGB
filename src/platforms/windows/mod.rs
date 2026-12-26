@@ -1,6 +1,6 @@
+mod controller;
 mod daemon;
 mod idle;
-mod keyboard;
 mod wmi;
 
 pub mod setup;
@@ -19,7 +19,7 @@ use crate::PerfProfile;
 pub use daemon::run_daemon_from_env;
 
 pub struct KeyboardController {
-    controller: keyboard::KeyboardController,
+    controller: controller::KeyboardController,
 }
 
 impl KeyboardBackend for KeyboardController {
@@ -149,8 +149,9 @@ impl KeyboardBackend for KeyboardController {
     }
 
     fn set_profile_ec(&self, profile: PerfProfile) -> Result<(), String> {
-        println!("in developened");
-        Ok(())
+        self.controller
+            .set_profile(profile)
+            .map_err(|e| format!("{:?}", e))
     }
 }
 
@@ -244,7 +245,7 @@ fn parse_brightness(input: &str) -> Result<u8, String> {
 
 pub fn init_backend() -> Result<KeyboardController, String> {
     println!("Initializing WMI connection...");
-    match keyboard::KeyboardController::new() {
+    match controller::KeyboardController::new() {
         Ok(kb) => {
             println!("Connected to CLEVO_GET WMI endpoint");
             Ok(KeyboardController { controller: kb })

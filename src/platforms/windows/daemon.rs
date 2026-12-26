@@ -21,7 +21,7 @@ use windows_sys::Win32::System::Pipes::{
     PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 
-use super::{idle, keyboard};
+use super::{controller, idle};
 use crate::platforms::commands::{apply_request, ActiveEffect, EffectMode, Request};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -172,7 +172,7 @@ pub fn run_daemon_from_env() -> Option<i32> {
 }
 
 fn run_idle_daemon(timeout: Duration) -> Result<(), String> {
-    let controller = keyboard::KeyboardController::new()
+    let controller = controller::KeyboardController::new()
         .map_err(|e| format!("WMI initialization failed: {:?}", e))?;
     idle::run_daemon(timeout, idle::MAX_BRIGHTNESS, |level| {
         controller
@@ -197,7 +197,7 @@ pub fn run_main_daemon(initial_mode: EffectMode) -> ! {
         }
     };
 
-    let controller = match keyboard::KeyboardController::new() {
+    let controller = match controller::KeyboardController::new() {
         Ok(controller) => controller,
         Err(e) => {
             eprintln!("✗ WMI initialization failed: {:?}", e);

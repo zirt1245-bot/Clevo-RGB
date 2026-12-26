@@ -1,8 +1,9 @@
-/// High-level keyboard backlight controller.
+/// High-level device controller.
 ///
 /// All WMI command codes are reverse-engineered from LEDLib.dll
 /// (LED Manager for Clevo by rzrwolf).
 use crate::platforms::windows::wmi::WmiConnection;
+use crate::PerfProfile;
 use windows::core::Result;
 
 const COLOR_CMD: u32 = 0xF000_0000;
@@ -39,6 +40,11 @@ impl KeyboardController {
     pub fn set_power(&self, on: bool) -> Result<()> {
         let code = if on { KB_ENABLE } else { KB_DISABLE };
         self.wmi.invoke_kb(code)
+    }
+
+    /// Set firmware performance profile (Quiet/PowerSaving/Performance/Entertainment).
+    pub fn set_profile(&self, profile: PerfProfile) -> Result<()> {
+        self.wmi.invoke_perf_profile(profile as u32)
     }
 }
 
