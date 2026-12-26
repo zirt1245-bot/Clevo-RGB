@@ -10,10 +10,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::name_color::get_color_by_name;
+use crate::platforms::commands::EffectMode;
 use crate::platforms::linux::tuxedo_io::TUXEDO_IO;
 use crate::platforms::{Color, KeyboardBackend};
 use crate::PerfProfile;
-use daemon::{run_main_daemon, Daemon, EffectMode};
+use daemon::{run_main_daemon, Daemon};
 
 pub const LED: &str =
     "/sys/devices/platform/tuxedo_keyboard/leds/rgb:kbd_backlight/multi_intensity";
@@ -162,6 +163,11 @@ impl KeyboardController {
     fn start_effect(&self, mode: EffectMode) -> Result<(), String> {
         if Daemon::Main.is_running() {
             return Daemon::Main.switch_mode(mode);
+        }
+
+        let is_root = unsafe { libc::geteuid() == 0 };
+        if !is_root {
+            return Err("Root privileges are required to start the daemon".to_string());
         }
         Daemon::Main.spawn(move || run_main_daemon(mode))
     }

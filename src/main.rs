@@ -15,8 +15,6 @@ use platforms::name_color;
 use platforms::linux::setup::{install, uninstall};
 
 #[cfg(target_os = "windows")]
-use platforms::server::{run_ddp_server, run_e131_server};
-#[cfg(target_os = "windows")]
 use platforms::windows::setup::{install, uninstall};
 
 fn help_styles() -> Styles {
@@ -120,20 +118,6 @@ enum Commands {
 
     #[command(hide = true)]
     Restore,
-
-    #[command(hide = true)]
-    InternalDaemon {
-        #[arg(long)]
-        e131: bool,
-        #[arg(long)]
-        ddp: bool,
-        #[arg(long)]
-        christmas: bool,
-        #[arg(long, num_args = 0..=3, default_missing_value = "white")]
-        breath: Option<Vec<String>>,
-        #[arg(long)]
-        idle_ms: Option<u64>,
-    },
 }
 
 fn parse_idle_timeout(value: &str) -> Result<Duration, String> {
@@ -149,15 +133,12 @@ fn parse_idle_timeout(value: &str) -> Result<Duration, String> {
     Ok(Duration::from_secs_f32(seconds))
 }
 
-#[cfg(target_os = "windows")]
-fn resolve_color(color: Color<'_>) -> Result<(u8, u8, u8), String> {
-    match color {
-        Color::Name(name) => name_color::get_color_by_name(name),
-        Color::Rgb(r, g, b) => Ok((r, g, b)),
-    }
-}
-
 fn main() {
+    #[cfg(target_os = "windows")]
+    if let Some(code) = platforms::windows::run_daemon_from_env() {
+        std::process::exit(code);
+    }
+
     let cli = Cli::parse();
 
     match cli.command {
@@ -204,51 +185,6 @@ fn main() {
                 std::process::exit(1);
             }
             return;
-        }
-        // Аргументы для Windows
-        #[cfg(target_os = "windows")]
-        Some(Commands::InternalDaemon {
-            e131,
-            ddp,
-            christmas,
-            breath,
-            idle_ms,
-        }) => {
-            if e131 {
-                if let Err(e) = run_e131_server("127.0.0.1:5568", |r, g, b| {
-                    if let Err(e) = kb.set_color(Color::Rgb(r, g, b)) {
-                        eprintln!("Error in set_color in cli.e131: {}", e);
-                    }
-                }) {
-                    eprintln!("Error running E1.31 server: {}", e);
-                };
-            } else if ddp {
-                if let Err(e) = run_ddp_server("127.0.0.1:4048", |r, g, b| {
-                    if let Err(e) = kb.set_color(Color::Rgb(r, g, b)) {
-                        eprintln!("Error in set_color in cli.ddp: {}", e);
-                    }
-                }) {
-                    eprintln!("Error running DDP server: {}", e);
-                };
-            } else if christmas {
-                kb.run_christmas();
-            } else if let Some(args) = &breath {
-                match parse_color_args(args).and_then(resolve_color) {
-                    Ok((r, g, b)) => kb.run_breath(r, g, b),
-                    Err(e) => {
-                        eprintln!("✗ {}", e);
-                        std::process::exit(1);
-                    }
-                }
-            } else if let Some(ms) = idle_ms {
-                if let Err(e) = kb.run_idle(Duration::from_millis(ms)) {
-                    eprintln!("✗ Error in idle daemon: {}", e);
-                    std::process::exit(1);
-                }
-                return;
-            } else {
-                kb.run_rainbow();
-            }
         }
         _ => {}
     }

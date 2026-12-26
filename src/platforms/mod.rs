@@ -1,3 +1,4 @@
+pub mod commands;
 pub mod name_color;
 pub mod server;
 

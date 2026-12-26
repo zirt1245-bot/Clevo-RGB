@@ -1,10 +1,40 @@
-use std::fs;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::{
+    LocalFree, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+};
+use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+};
+use windows_sys::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+};
+
+use super::{idle, keyboard};
+use crate::platforms::commands::{apply_request, ActiveEffect, EffectMode, Request};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 const DETACHED_PROCESS: u32 = 0x00000008;
+
+const DAEMON_ROLE_ENV: &str = "CLEVO_RGB_DAEMON_ROLE";
+const DAEMON_MODE_ENV: &str = "CLEVO_RGB_DAEMON_MODE";
+const DAEMON_IDLE_MS_ENV: &str = "CLEVO_RGB_DAEMON_IDLE_MS";
+
+const PIPE_NAME: &str = r"\\.\pipe\clevo_rgb";
+// Аналог chmod 0666 у Unix-сокета: SYSTEM/Administrators — полный доступ,
+// обычные локальные пользователи — чтение/запись команд.
+const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;AU)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Daemon {
@@ -32,17 +62,388 @@ impl Daemon {
         is_service_alive(&self.pid_file())
     }
 
-    pub fn spawn(self, extra_args: &[String]) -> Result<(), String> {
-        spawn_at(extra_args, &self.pid_file(), self.label())
+    pub fn spawn_effect(self, mode: EffectMode) -> Result<(), String> {
+        debug_assert_eq!(self, Daemon::Main);
+        let envs = [
+            (DAEMON_ROLE_ENV, "main".to_string()),
+            (DAEMON_MODE_ENV, mode.to_command()),
+        ];
+        spawn_at(&envs, &self.pid_file(), self.label())
+    }
+
+    pub fn spawn_idle(self, timeout: Duration) -> Result<(), String> {
+        debug_assert_eq!(self, Daemon::Idle);
+        let envs = [
+            (DAEMON_ROLE_ENV, "idle".to_string()),
+            (DAEMON_IDLE_MS_ENV, timeout.as_millis().to_string()),
+        ];
+        spawn_at(&envs, &self.pid_file(), self.label())
     }
 
     // Ok(true) — процесс остановлен, Ok(false) — демон не был запущен.
     pub fn stop(self) -> Result<bool, String> {
+        // Main-демон сначала просим завершиться по-хорошему через pipe.
+        if self == Daemon::Main && self.is_running() {
+            if let Ok(resp) = self.send_command("stop") {
+                if resp == "ok" {
+                    let _ = fs::remove_file(self.pid_file());
+                    println!("✓ {} stopped", self.label());
+                    return Ok(true);
+                }
+            }
+        }
+
         let stopped = stop_service(&self.pid_file(), self.label())?;
         if stopped {
             println!("✓ {} stopped", self.label());
         }
         Ok(stopped)
+    }
+
+    pub fn send_command(self, command: &str) -> Result<String, String> {
+        let mut pipe = open_client_pipe()
+            .map_err(|e| format!("Failed to connect to {}: {}", self.label(), e))?;
+
+        writeln!(pipe, "{}", command)
+            .map_err(|e| format!("Failed to send command to {}: {}", self.label(), e))?;
+        pipe.flush()
+            .map_err(|e| format!("Failed to flush command to {}: {}", self.label(), e))?;
+
+        let mut response = String::new();
+        pipe.read_to_string(&mut response)
+            .map_err(|e| format!("Failed to read response from {}: {}", self.label(), e))?;
+        Ok(response.trim().to_string())
+    }
+
+    pub fn switch_mode(self, mode: EffectMode) -> Result<(), String> {
+        let response = self.send_command(&mode.to_command())?;
+        if response == "ok" {
+            Ok(())
+        } else {
+            Err(response)
+        }
+    }
+}
+
+/// Точка входа фонового демона. Вызывается в самом начале `main()` до
+/// разбора CLI-аргументов, если процесс запущен с нашей env-меткой.
+pub fn run_daemon_from_env() -> Option<i32> {
+    let role = std::env::var(DAEMON_ROLE_ENV).ok()?;
+
+    let code = match role.as_str() {
+        "main" => {
+            let mode = match std::env::var(DAEMON_MODE_ENV)
+                .ok()
+                .and_then(|value| EffectMode::parse(&value).ok())
+            {
+                Some(mode) => mode,
+                None => {
+                    eprintln!("✗ Invalid {} value", DAEMON_MODE_ENV);
+                    return Some(1);
+                }
+            };
+            run_main_daemon(mode)
+        }
+        "idle" => {
+            let timeout_ms = match std::env::var(DAEMON_IDLE_MS_ENV)
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+            {
+                Some(value) => value,
+                None => {
+                    eprintln!("✗ Invalid {} value", DAEMON_IDLE_MS_ENV);
+                    return Some(1);
+                }
+            };
+            if let Err(e) = run_idle_daemon(Duration::from_millis(timeout_ms)) {
+                eprintln!("✗ Error in idle daemon: {}", e);
+                1
+            } else {
+                0
+            }
+        }
+        other => {
+            eprintln!("✗ Unknown daemon role '{}'", other);
+            1
+        }
+    };
+
+    Some(code)
+}
+
+fn run_idle_daemon(timeout: Duration) -> Result<(), String> {
+    let controller = keyboard::KeyboardController::new()
+        .map_err(|e| format!("WMI initialization failed: {:?}", e))?;
+    idle::run_daemon(timeout, idle::MAX_BRIGHTNESS, |level| {
+        controller
+            .set_brightness(level)
+            .map_err(|e| format!("{:?}", e))
+    })
+}
+
+fn cleanup_main_daemon() {
+    let _ = fs::remove_file(Daemon::Main.pid_file());
+}
+
+pub fn run_main_daemon(initial_mode: EffectMode) -> ! {
+    // Сначала поднимаем pipe: клиент сможет подключиться и поставить команду
+    // в очередь, пока WMI-контроллер ещё инициализируется.
+    let rx = match start_pipe_server() {
+        Ok(rx) => rx,
+        Err(e) => {
+            eprintln!("✗ {}", e);
+            cleanup_main_daemon();
+            std::process::exit(1);
+        }
+    };
+
+    let controller = match keyboard::KeyboardController::new() {
+        Ok(controller) => controller,
+        Err(e) => {
+            eprintln!("✗ WMI initialization failed: {:?}", e);
+            cleanup_main_daemon();
+            std::process::exit(1);
+        }
+    };
+
+    let mut active = match ActiveEffect::start(initial_mode) {
+        Ok(effect) => effect,
+        Err(e) => {
+            eprintln!("✗ {}", e);
+            cleanup_main_daemon();
+            std::process::exit(1);
+        }
+    };
+    let mut last_color: Option<(u8, u8, u8)> = None;
+
+    loop {
+        let mut stop = false;
+        while let Ok(request) = rx.try_recv() {
+            if apply_request(request, &mut active, &mut last_color) {
+                stop = true;
+                break;
+            }
+        }
+        if stop {
+            break;
+        }
+
+        match active.tick(Instant::now()) {
+            Ok(Some(color)) => {
+                if last_color != Some(color) {
+                    if let Err(e) = controller.set_color(color.0, color.1, color.2) {
+                        eprintln!("✗ Error writing LED: {:?}", e);
+                        break;
+                    }
+                    last_color = Some(color);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("✗ {}", e);
+                break;
+            }
+        }
+
+        match rx.recv_timeout(active.frame_interval()) {
+            Ok(request) => {
+                if apply_request(request, &mut active, &mut last_color) {
+                    break;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    cleanup_main_daemon();
+    std::process::exit(0);
+}
+
+fn start_pipe_server() -> Result<Receiver<Request>, String> {
+    start_pipe_server_on(PIPE_NAME)
+}
+
+fn start_pipe_server_on(pipe_name: &str) -> Result<Receiver<Request>, String> {
+    let first_pipe = create_pipe_file(pipe_name, true)?;
+    let pipe_name = pipe_name.to_string();
+    let (tx, rx) = mpsc::channel::<Request>();
+
+    thread::spawn(move || {
+        let mut next_pipe = Some(first_pipe);
+        loop {
+            let pipe = match next_pipe.take() {
+                Some(pipe) => pipe,
+                None => match create_pipe_file(&pipe_name, false) {
+                    Ok(pipe) => pipe,
+                    Err(_) => break,
+                },
+            };
+
+            if connect_pipe_client(&pipe) {
+                let tx = tx.clone();
+                thread::spawn(move || handle_pipe_client(pipe, tx));
+            }
+        }
+    });
+
+    Ok(rx)
+}
+
+fn handle_pipe_client(pipe: File, tx: Sender<Request>) {
+    let mut reader = BufReader::new(pipe);
+    let mut line = String::new();
+    if reader.read_line(&mut line).is_err() {
+        return;
+    }
+
+    match Request::parse(line.trim()) {
+        Ok(Request::Stop) => {
+            // Сначала отвечаем, потом будим главный цикл: он может сразу
+            // завершить процесс, не успев отправить ответ.
+            let _ = reader.get_mut().write_all(b"ok\n");
+            let _ = reader.get_mut().flush();
+            let _ = tx.send(Request::Stop);
+        }
+        Ok(request) => {
+            let response = match tx.send(request) {
+                Ok(()) => "ok\n".to_string(),
+                Err(_) => "error: daemon is stopping\n".to_string(),
+            };
+            let _ = reader.get_mut().write_all(response.as_bytes());
+            let _ = reader.get_mut().flush();
+        }
+        Err(e) => {
+            let response = format!("error: {}\n", e);
+            let _ = reader.get_mut().write_all(response.as_bytes());
+            let _ = reader.get_mut().flush();
+        }
+    }
+}
+
+fn to_wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+struct PipeSecurity {
+    attrs: SECURITY_ATTRIBUTES,
+    descriptor: PSECURITY_DESCRIPTOR,
+}
+
+impl PipeSecurity {
+    fn new() -> Result<Self, String> {
+        let sddl = to_wide(PIPE_SDDL);
+        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                1,
+                &mut descriptor,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(format!(
+                "Failed to build pipe security descriptor: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+
+        Ok(Self {
+            attrs: SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor,
+                bInheritHandle: 0,
+            },
+            descriptor,
+        })
+    }
+}
+
+impl Drop for PipeSecurity {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = LocalFree(self.descriptor);
+        }
+    }
+}
+
+fn create_pipe_file(pipe_name: &str, first: bool) -> Result<File, String> {
+    let name = to_wide(pipe_name);
+    let security = PipeSecurity::new()?;
+
+    let open_mode = PIPE_ACCESS_DUPLEX
+        | if first {
+            FILE_FLAG_FIRST_PIPE_INSTANCE
+        } else {
+            0
+        };
+    let pipe_mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
+
+    let handle = unsafe {
+        CreateNamedPipeW(
+            name.as_ptr(),
+            open_mode,
+            pipe_mode,
+            PIPE_UNLIMITED_INSTANCES,
+            4096,
+            4096,
+            0,
+            &security.attrs,
+        )
+    };
+
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(format!(
+            "Failed to create pipe {}: {}",
+            pipe_name,
+            std::io::Error::last_os_error()
+        ));
+    }
+
+    Ok(unsafe { File::from_raw_handle(handle as RawHandle) })
+}
+
+fn connect_pipe_client(pipe: &File) -> bool {
+    let connected = unsafe { ConnectNamedPipe(pipe.as_raw_handle(), std::ptr::null_mut()) };
+    if connected != 0 {
+        return true;
+    }
+
+    std::io::Error::last_os_error().raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32)
+}
+
+fn open_client_pipe() -> Result<File, String> {
+    open_pipe_client_on(PIPE_NAME)
+}
+
+fn open_pipe_client_on(pipe_name: &str) -> Result<File, String> {
+    let name = to_wide(pipe_name);
+    let deadline = Instant::now() + Duration::from_secs(2);
+
+    loop {
+        let handle = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+
+        if handle != INVALID_HANDLE_VALUE {
+            return Ok(unsafe { File::from_raw_handle(handle as RawHandle) });
+        }
+
+        let error = std::io::Error::last_os_error();
+        if Instant::now() >= deadline {
+            return Err(error.to_string());
+        }
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -67,16 +468,23 @@ fn is_process_running(pid: u32) -> bool {
         .unwrap_or(false)
 }
 
-fn spawn_at(extra_args: &[String], pid_file: &Path, label: &str) -> Result<(), String> {
+fn spawn_at(envs: &[(&str, String)], pid_file: &Path, label: &str) -> Result<(), String> {
     if is_service_alive(pid_file) {
         return Err(format!("{} already running", label));
     }
 
     let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
 
-    let child = Command::new(current_exe)
-        .arg("internal-daemon")
-        .args(extra_args)
+    let mut command = Command::new(current_exe);
+    command
+        .env_remove(DAEMON_ROLE_ENV)
+        .env_remove(DAEMON_MODE_ENV)
+        .env_remove(DAEMON_IDLE_MS_ENV);
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+
+    let child = command
         .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -131,6 +539,45 @@ fn stop_service(pid_file: &Path, label: &str) -> Result<bool, String> {
 mod tests {
     use super::*;
     use std::process::Stdio;
+
+    fn test_pipe_name(name: &str) -> String {
+        format!(r"\\.\pipe\clevo_rgb_test_{}_{}", std::process::id(), name)
+    }
+
+    #[test]
+    fn pipe_roundtrip_sends_command_and_response() {
+        let pipe_name = test_pipe_name("roundtrip");
+        let rx = start_pipe_server_on(&pipe_name).unwrap();
+
+        let mut client = open_pipe_client_on(&pipe_name).unwrap();
+        writeln!(client, "breath 1 2 3").unwrap();
+        client.flush().unwrap();
+
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+
+        assert_eq!(response.trim(), "ok");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+            Request::SetMode(EffectMode::Breath { r: 1, g: 2, b: 3 })
+        );
+    }
+
+    #[test]
+    fn pipe_rejects_unknown_command() {
+        let pipe_name = test_pipe_name("bad-command");
+        let rx = start_pipe_server_on(&pipe_name).unwrap();
+
+        let mut client = open_pipe_client_on(&pipe_name).unwrap();
+        writeln!(client, "not-a-command").unwrap();
+        client.flush().unwrap();
+
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+
+        assert!(response.trim().starts_with("error:"));
+        assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+    }
 
     fn temp_pid_file(name: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(

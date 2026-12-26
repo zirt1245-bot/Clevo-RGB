@@ -1,7 +1,5 @@
 use std::io;
 use std::net::UdpSocket;
-use std::thread::sleep;
-use std::time::Duration;
 
 const E131_HEADER_ID: &[u8; 12] = b"ASC-E1.17\0\0\0";
 const MAX_DRAIN_PER_PASS: usize = 128;
@@ -77,33 +75,6 @@ impl UdpColorServer {
         }
 
         Ok(true)
-    }
-}
-
-#[allow(dead_code)]
-pub fn run_e131_server<F>(bind_addr: &str, mut apply_color: F) -> io::Result<()>
-where
-    F: FnMut(u8, u8, u8),
-{
-    let mut server = UdpColorServer::e131(bind_addr)?;
-    loop {
-        if !server.poll(&mut apply_color)? {
-            // No packets yet — short pause so we don't burn CPU idling.
-            sleep(Duration::from_millis(1));
-        }
-    }
-}
-
-#[allow(dead_code)]
-pub fn run_ddp_server<F>(bind_addr: &str, mut apply_color: F) -> io::Result<()>
-where
-    F: FnMut(u8, u8, u8),
-{
-    let mut server = UdpColorServer::ddp(bind_addr)?;
-    loop {
-        if !server.poll(&mut apply_color)? {
-            sleep(Duration::from_millis(1));
-        }
     }
 }
 

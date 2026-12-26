@@ -7,15 +7,16 @@ pub mod setup;
 
 use std::fs;
 use std::path::PathBuf;
-use std::thread;
-use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use daemon::Daemon;
 
+use crate::platforms::commands::EffectMode;
 use crate::platforms::name_color::get_color_by_name;
 use crate::platforms::KeyboardBackend;
 use crate::PerfProfile;
+
+pub use daemon::run_daemon_from_env;
 
 pub struct KeyboardController {
     controller: keyboard::KeyboardController,
@@ -55,7 +56,7 @@ impl KeyboardBackend for KeyboardController {
         if !on {
             return self.stop_daemon();
         }
-        Daemon::Main.spawn(&[])
+        self.start_effect(EffectMode::Rainbow)
     }
 
     fn set_background_breath(&self, color: super::Color) -> Result<(), String> {
@@ -64,33 +65,28 @@ impl KeyboardBackend for KeyboardController {
             super::Color::Rgb(r, g, b) => (r, g, b),
         };
 
-        Daemon::Main.spawn(&[
-            "--breath".to_string(),
-            r.to_string(),
-            g.to_string(),
-            b.to_string(),
-        ])
+        self.start_effect(EffectMode::Breath { r, g, b })
     }
 
     fn set_background_christmas(&self, on: bool) -> Result<(), String> {
         if !on {
             return self.stop_daemon();
         }
-        Daemon::Main.spawn(&["--christmas".to_string()])
+        self.start_effect(EffectMode::Christmas)
     }
 
     fn set_background_listen_e131(&self, on: bool) -> Result<(), String> {
         if !on {
             return self.stop_daemon();
         }
-        Daemon::Main.spawn(&["--e131".to_string()])
+        self.start_effect(EffectMode::E131)
     }
 
     fn set_background_listen_ddp(&self, on: bool) -> Result<(), String> {
         if !on {
             return self.stop_daemon();
         }
-        Daemon::Main.spawn(&["--ddp".to_string()])
+        self.start_effect(EffectMode::Ddp)
     }
 
     fn set_background_idle(&self, on: bool, timeout: Duration) -> Result<(), String> {
@@ -105,7 +101,7 @@ impl KeyboardBackend for KeyboardController {
         // Проверяем установку хука синхронно, чтобы ошибка дошла до пользователя.
         idle::check_keyboard_hook()?;
 
-        Daemon::Idle.spawn(&["--idle-ms".to_string(), timeout.as_millis().to_string()])
+        Daemon::Idle.spawn_idle(timeout)
     }
 
     fn is_idle_daemon_running(&self) -> bool {
@@ -203,57 +199,17 @@ fn save_state(r: u8, g: u8, b: u8) {
 }
 
 impl KeyboardController {
-    pub fn run_christmas(&self) {
-        let start_time = Instant::now();
-        loop {
-            let elapsed = start_time.elapsed().as_secs_f32();
-            let phase = (f32::sin(elapsed * 2.5) + 1.0) / 2.0;
-            let r = 255;
-            let gb = (255.0 * phase).round() as u8;
-            if self.set_color(super::Color::Rgb(r, gb, gb)).is_err() {
-                return;
-            }
-            sleep(Duration::from_millis(16));
+    fn start_effect(&self, mode: EffectMode) -> Result<(), String> {
+        if Daemon::Main.is_running() {
+            return Daemon::Main.switch_mode(mode);
         }
-    }
 
-    pub fn run_breath(&self, base_r: u8, base_g: u8, base_b: u8) {
-        let start_time = Instant::now();
-
-        loop {
-            let elapsed = start_time.elapsed().as_secs_f32();
-
-            let phase = (f32::sin(elapsed * 2.0) + 1.0) / 2.0;
-
-            let r = (base_r as f32 * phase).round() as u8;
-            let g = (base_g as f32 * phase).round() as u8;
-            let b = (base_b as f32 * phase).round() as u8;
-
-            if let Err(e) = self.set_color(super::Color::Rgb(r, g, b)) {
-                eprintln!("✗ Error in the 'breath' cycle: {}", e);
-                return;
-            }
-
-            sleep(Duration::from_millis(10));
+        let is_admin = unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 };
+        if !is_admin {
+            return Err("Administrator privileges are required to start the daemon\n".to_string());
         }
-    }
 
-    pub fn run_rainbow(&self) {
-        let mut hue = 0.0;
-        loop {
-            let (r, g, b) = hsv_to_rgb(hue, 1.0, 1.0);
-
-            if self.set_color(super::Color::Rgb(r, g, b)).is_err() {
-                break;
-            }
-
-            hue += 0.002;
-            if hue > 1.0 {
-                hue = 0.0;
-            }
-
-            thread::sleep(Duration::from_millis(16));
-        }
+        Daemon::Main.spawn_effect(mode)
     }
 
     fn stop_daemon(&self) -> Result<(), String> {
@@ -262,14 +218,6 @@ impl KeyboardController {
         } else {
             Err("No daemon running".to_string())
         }
-    }
-
-    pub fn run_idle(&self, timeout: Duration) -> Result<(), String> {
-        idle::run_daemon(timeout, idle::MAX_BRIGHTNESS, |level| {
-            self.controller
-                .set_brightness(level)
-                .map_err(|e| format!("{:?}", e))
-        })
     }
 }
 
@@ -294,25 +242,6 @@ fn parse_brightness(input: &str) -> Result<u8, String> {
     }
 }
 
-fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (u8, u8, u8) {
-    let i = (h * 6.0).floor() as i32;
-    let f = h * 6.0 - i as f32;
-
-    let p = (v * (1.0 - s) * 255.0) as u8;
-    let q = (v * (1.0 - s * f) * 255.0) as u8;
-    let t = (v * (1.0 - s * (1.0 - f)) * 255.0) as u8;
-    let v_u8 = (v * 255.0) as u8;
-
-    match i % 6 {
-        0 => (v_u8, t, p),
-        1 => (q, v_u8, p),
-        2 => (p, v_u8, t),
-        3 => (p, q, v_u8),
-        4 => (t, p, v_u8),
-        _ => (v_u8, p, q),
-    }
-}
-
 pub fn init_backend() -> Result<KeyboardController, String> {
     println!("Initializing WMI connection...");
     match keyboard::KeyboardController::new() {
@@ -331,50 +260,6 @@ pub fn init_backend() -> Result<KeyboardController, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_hsv_red() {
-        // h=0, s=1, v=1 → pure red
-        assert_eq!(hsv_to_rgb(0.0, 1.0, 1.0), (255, 0, 0));
-    }
-
-    #[test]
-    fn test_hsv_green() {
-        // h=1/3, s=1, v=1 → pure green
-        assert_eq!(hsv_to_rgb(1.0 / 3.0, 1.0, 1.0), (0, 255, 0));
-    }
-
-    #[test]
-    fn test_hsv_blue() {
-        // h=2/3, s=1, v=1 → pure blue
-        assert_eq!(hsv_to_rgb(2.0 / 3.0, 1.0, 1.0), (0, 0, 255));
-    }
-
-    #[test]
-    fn test_hsv_white_when_saturation_zero() {
-        // s=0 → grayscale, v=1 → white
-        assert_eq!(hsv_to_rgb(0.5, 0.0, 1.0), (255, 255, 255));
-        assert_eq!(hsv_to_rgb(0.0, 0.0, 1.0), (255, 255, 255));
-    }
-
-    #[test]
-    fn test_hsv_black_when_value_zero() {
-        // v=0 → black regardless of hue/saturation
-        assert_eq!(hsv_to_rgb(0.0, 1.0, 0.0), (0, 0, 0));
-        assert_eq!(hsv_to_rgb(0.5, 1.0, 0.0), (0, 0, 0));
-    }
-
-    #[test]
-    fn test_hsv_wraps_at_one() {
-        // h=1.0 should wrap to same as h=0.0
-        assert_eq!(hsv_to_rgb(1.0, 1.0, 1.0), hsv_to_rgb(0.0, 1.0, 1.0));
-    }
-
-    #[test]
-    fn test_hsv_half_brightness() {
-        // v=0.5 → colors at half intensity
-        assert_eq!(hsv_to_rgb(0.0, 1.0, 0.5), (127, 0, 0));
-    }
 
     #[test]
     fn test_parse_brightness_raw() {
