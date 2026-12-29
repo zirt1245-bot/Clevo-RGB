@@ -1,0 +1,39 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            bin_name: Clevo-RGB
+            asset_name: Clevo-RGB-linux-x86_64
+          - os: windows-latest
+            bin_name: Clevo-RGB.exe
+            asset_name: Clevo-RGB-windows-x86_64.exe
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build release binary
+        run: cargo build --release --verbose
+
+      - name: Rename binary
+        shell: bash
+        run: cp target/release/${{ matrix.bin_name }} ${{ matrix.asset_name }}
+
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ matrix.asset_name }}
+          generate_release_notes: true
