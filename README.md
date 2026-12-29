@@ -9,6 +9,8 @@ Small tool to change your single-zone keyboard backlight color.
 - Adjust brightness (0-255 or percentages; 0 turns the backlight off)
 - Run rainbow animation
 - Run breathing (color fades in and out)
+- Fade out backlight on keyboard inactivity
+- Switch laptop performance profiles
 - Sync with OpenRGB via E1.31 or DDP protocols
 - Stop any running effects
 
@@ -18,7 +20,11 @@ Works on Tuxedo computers with the `tuxedo_keyboard` driver.
 
 The program writes directly to `/sys/devices/platform/tuxedo_keyboard/leds/rgb:kbd_backlight/`.
 
---idle reads keyboard events from /dev/input/event* (evdev) and only changes the backlight brightness, so it can run together with any color or effect.
+To use `--idle` without root privileges, your user needs read access to `/dev/input/event*` (evdev). Add your user to the `input` group and log out and back in:
+
+```bash
+sudo usermod -aG input \$USER
+```
 
 ## Windows
 
@@ -123,7 +129,7 @@ cargo build --release
 
 ### Linux
 
-Install the binary to /usr/local/bin/ and set up a systemd service to restore the color on boot:
+Install the binary to /usr/local/bin/, set up a systemd service to restore the color on boot, and enable systemd socket activation for the control daemon:
 
 ```bash
 sudo ./target/release/Clevo-RGB install

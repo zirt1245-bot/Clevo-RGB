@@ -10,11 +10,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::name_color::get_color_by_name;
-use crate::platforms::commands::{Commands, EffectMode, Request};
+use crate::platforms::commands::{Commands, EffectMode};
 use crate::platforms::linux::tuxedo_io::TUXEDO_IO;
 use crate::platforms::{Backend, Color};
 use crate::PerfProfile;
-use daemon::{run_main_daemon, Daemon};
+pub use daemon::run_main_daemon;
+use daemon::{send_main_command, stop_main_daemon, Daemon};
 
 pub const LED: &str =
     "/sys/devices/platform/tuxedo_keyboard/leds/rgb:kbd_backlight/multi_intensity";
@@ -36,17 +37,7 @@ impl Backend for KeyboardController {
     }
 
     fn run_command(&self, command: Commands) -> Result<(), String> {
-        if Daemon::Main.is_running() {
-            let response = Daemon::Main.send_command(&command.to_command())?;
-            if response == "ok" {
-                return Ok(());
-            }
-            return Err(response);
-        }
-
-        ensure_root()?;
-        let request = Request::Command(command);
-        Daemon::Main.spawn(move || run_main_daemon(request))
+        send_main_command(&command.to_command())
     }
 
     // TODO: добавить в state_file яркость, при включении проверять яркость в файле и от туда уже включать заданую яркость
@@ -149,7 +140,7 @@ impl Backend for KeyboardController {
     }
 
     fn set_stop(&self) -> Result<(), String> {
-        let main_stopped = Daemon::Main.stop()?;
+        let main_stopped = stop_main_daemon()?;
         let idle_stopped = Daemon::Idle.stop()?;
 
         if main_stopped || idle_stopped {
@@ -167,30 +158,15 @@ impl Backend for KeyboardController {
 
 impl KeyboardController {
     fn start_effect(&self, mode: EffectMode) -> Result<(), String> {
-        if Daemon::Main.is_running() {
-            return Daemon::Main.switch_mode(mode);
-        }
-
-        ensure_root()?;
-        let request = Request::SetMode(mode);
-        Daemon::Main.spawn(move || run_main_daemon(request))
+        send_main_command(&mode.to_command())
     }
 
     fn stop_daemon(&self) -> Result<(), String> {
-        if Daemon::Main.stop()? {
+        if stop_main_daemon()? {
             Ok(())
         } else {
             Err("No daemon running".to_string())
         }
-    }
-}
-
-fn ensure_root() -> Result<(), String> {
-    let is_root = unsafe { libc::geteuid() == 0 };
-    if is_root {
-        Ok(())
-    } else {
-        Err("Root privileges are required to start the daemon".to_string())
     }
 }
 

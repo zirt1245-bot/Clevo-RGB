@@ -1,6 +1,6 @@
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::fd::FromRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -9,40 +9,33 @@ use std::time::{Duration, Instant};
 
 use nix::unistd::{fork, setsid, ForkResult};
 
-use crate::platforms::commands::{apply_request, ActiveEffect, EffectMode, Request};
+use crate::platforms::commands::{apply_request, ActiveEffect, Request};
 use crate::platforms::linux::{KeyboardController, LED};
 
+pub(super) const MAIN_SOCKET_PATH: &str = "/run/clevo_rgb.sock";
+const SD_LISTEN_FDS_START: i32 = 3;
+
+// Main-демоном управляет systemd через socket activation.
+// Через этот enum пока запускается только idle-демон.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Daemon {
-    Main,
     Idle,
 }
 
 impl Daemon {
     // Путь к pid
     fn pid_file(self) -> PathBuf {
-        let name = match self {
-            Daemon::Main => "clevo_rgb.pid",
-            Daemon::Idle => "clevo-rgb-idle.pid",
-        };
-        Path::new("/run").join(name)
+        Path::new("/run").join("clevo-rgb-idle.pid")
     }
 
     // Путь к сокету
     pub fn socket_path(self) -> PathBuf {
-        let name = match self {
-            Daemon::Main => "clevo_rgb.sock",
-            Daemon::Idle => "clevo-rgb-idle.sock",
-        };
-        Path::new("/run").join(name)
+        Path::new("/run").join("clevo-rgb-idle.sock")
     }
 
     // Плашки
     fn label(self) -> &'static str {
-        match self {
-            Daemon::Main => "Daemon",
-            Daemon::Idle => "Idle daemon",
-        }
+        "Idle daemon"
     }
 
     // Запущен ли?
@@ -79,37 +72,7 @@ impl Daemon {
     }
 
     pub fn send_command(self, command: &str) -> Result<String, String> {
-        let path = self.socket_path();
-        let mut stream = UnixStream::connect(&path).map_err(|e| {
-            format!(
-                "Failed to connect to {} socket {}: {}",
-                self.label(),
-                path.display(),
-                e
-            )
-        })?;
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-
-        writeln!(stream, "{}", command)
-            .map_err(|e| format!("Failed to send command to {}: {}", self.label(), e))?;
-        stream
-            .flush()
-            .map_err(|e| format!("Failed to flush command to {}: {}", self.label(), e))?;
-
-        let mut response = String::new();
-        stream
-            .read_to_string(&mut response)
-            .map_err(|e| format!("Failed to read response from {}: {}", self.label(), e))?;
-        Ok(response.trim().to_string())
-    }
-
-    pub fn switch_mode(self, mode: EffectMode) -> Result<(), String> {
-        let response = self.send_command(&mode.to_command())?;
-        if response == "ok" {
-            Ok(())
-        } else {
-            Err(response)
-        }
+        send_command_to(&self.socket_path(), self.label(), command)
     }
 
     pub fn update_timeout(self, timeout: Duration) -> Result<(), String> {
@@ -119,6 +82,79 @@ impl Daemon {
         } else {
             Err(response)
         }
+    }
+}
+
+fn send_command_on_stream(
+    stream: &mut UnixStream,
+    label: &str,
+    command: &str,
+) -> Result<String, String> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+
+    writeln!(stream, "{}", command)
+        .map_err(|e| format!("Failed to send command to {}: {}", label, e))?;
+    stream
+        .flush()
+        .map_err(|e| format!("Failed to flush command to {}: {}", label, e))?;
+
+    let mut response = String::new();
+    stream
+        .read_to_string(&mut response)
+        .map_err(|e| format!("Failed to read response from {}: {}", label, e))?;
+    Ok(response.trim().to_string())
+}
+
+fn send_command_to(path: &Path, label: &str, command: &str) -> Result<String, String> {
+    let mut stream = UnixStream::connect(path).map_err(|e| {
+        format!(
+            "Failed to connect to {} socket {}: {}",
+            label,
+            path.display(),
+            e
+        )
+    })?;
+    send_command_on_stream(&mut stream, label, command)
+}
+
+pub fn send_main_command(command: &str) -> Result<(), String> {
+    let response = send_command_to(Path::new(MAIN_SOCKET_PATH), "Daemon", command)
+        .map_err(|e| format!("{} (is clevo-rgb.socket enabled?)", e))?;
+    if response == "ok" {
+        Ok(())
+    } else {
+        Err(response)
+    }
+}
+
+// Ok(true) — демон остановлен, Ok(false) — сокет не найден/не активен.
+pub fn stop_main_daemon() -> Result<bool, String> {
+    let path = Path::new(MAIN_SOCKET_PATH);
+    let mut stream = match UnixStream::connect(path) {
+        Ok(stream) => stream,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            return Ok(false);
+        }
+        Err(e) => {
+            return Err(format!(
+                "Failed to connect to Daemon socket {}: {}",
+                path.display(),
+                e
+            ));
+        }
+    };
+
+    let response = send_command_on_stream(&mut stream, "Daemon", "stop")?;
+    if response == "ok" {
+        println!("✓ Daemon stopped");
+        Ok(true)
+    } else {
+        Err(response)
     }
 }
 
@@ -252,57 +288,71 @@ fn handle_client(mut stream: UnixStream, tx: Sender<Request>) {
     }
 }
 
-// Один главный демон: держит Unix-сокет для смены эффектов и выполнения
-// root-команд и крутит активный эффект в одном потоке
-pub fn run_main_daemon(initial_request: Request) -> ! {
-    let sock_path = Daemon::Main.socket_path();
-    let _ = fs::remove_file(&sock_path);
+// Берём listening-сокет, который systemd передал сервису при socket activation.
+fn take_systemd_listener() -> Result<UnixListener, String> {
+    let current_pid = std::process::id().to_string();
+    match std::env::var("LISTEN_PID") {
+        Ok(pid) if pid == current_pid => {}
+        _ => {
+            return Err(
+                "Main daemon must be started by systemd socket activation (clevo-rgb.socket)"
+                    .to_string(),
+            );
+        }
+    }
 
-    let listener = match UnixListener::bind(&sock_path) {
+    let fds = std::env::var("LISTEN_FDS")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok())
+        .unwrap_or(0);
+    if fds != 1 {
+        return Err(format!(
+            "Expected exactly one socket from systemd, got {}",
+            fds
+        ));
+    }
+
+    let listener = unsafe { UnixListener::from_raw_fd(SD_LISTEN_FDS_START) };
+    listener
+        .set_nonblocking(false)
+        .map_err(|e| format!("Failed to configure systemd socket: {}", e))?;
+    listener
+        .local_addr()
+        .map_err(|e| format!("Invalid systemd socket fd {}: {}", SD_LISTEN_FDS_START, e))?;
+    Ok(listener)
+}
+
+// Один главный демон: получает Unix-сокет от systemd, выполняет команды
+// и крутит активный эффект в одном потоке.
+pub fn run_main_daemon() -> ! {
+    let listener = match take_systemd_listener() {
         Ok(listener) => listener,
         Err(e) => {
-            eprintln!(
-                "✗ Failed to bind daemon socket {}: {}",
-                sock_path.display(),
-                e
-            );
+            eprintln!("✗ {}", e);
             std::process::exit(1);
         }
     };
 
-    if let Err(e) = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o666)) {
-        eprintln!("✗ Failed to set socket permissions: {}", e);
-        let _ = fs::remove_file(&sock_path);
-        std::process::exit(1);
-    }
-
     let (tx, rx) = mpsc::channel::<Request>();
     let accept_tx = tx.clone();
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let tx = accept_tx.clone();
-            std::thread::spawn(move || handle_client(stream, tx));
+    std::thread::spawn(move || loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let tx = accept_tx.clone();
+                std::thread::spawn(move || handle_client(stream, tx));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                eprintln!("✗ Failed to accept daemon connection: {}", e);
+                let _ = accept_tx.send(Request::Stop);
+                break;
+            }
         }
     });
 
     let kb = KeyboardController;
     let mut active: Option<ActiveEffect> = None;
     let mut last_color: Option<(u8, u8, u8)> = None;
-
-    match apply_request(initial_request, &mut active, &mut last_color, &kb) {
-        Ok(false) => {}
-        Ok(true) => {
-            let _ = fs::remove_file(&sock_path);
-            let _ = fs::remove_file(Daemon::Main.pid_file());
-            std::process::exit(0);
-        }
-        Err(e) => {
-            eprintln!("✗ {}", e);
-            let _ = fs::remove_file(&sock_path);
-            let _ = fs::remove_file(Daemon::Main.pid_file());
-            std::process::exit(1);
-        }
-    }
 
     loop {
         let mut stop = false;
@@ -360,14 +410,13 @@ pub fn run_main_daemon(initial_request: Request) -> ! {
         }
     }
 
-    let _ = fs::remove_file(&sock_path);
-    let _ = fs::remove_file(Daemon::Main.pid_file());
     std::process::exit(0);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platforms::commands::EffectMode;
     use std::process::Stdio;
 
     fn temp_pid_file(name: &str) -> PathBuf {
@@ -465,14 +514,14 @@ mod tests {
     }
 
     #[test]
-    fn main_daemon_uses_run_pid_file() {
-        assert_eq!(
-            Daemon::Main.pid_file(),
-            Path::new("/run").join("clevo_rgb.pid")
-        );
+    fn idle_daemon_uses_run_paths() {
         assert_eq!(
             Daemon::Idle.pid_file(),
             Path::new("/run").join("clevo-rgb-idle.pid")
+        );
+        assert_eq!(
+            Daemon::Idle.socket_path(),
+            Path::new("/run").join("clevo-rgb-idle.sock")
         );
     }
 

@@ -8,9 +8,13 @@ const STATE_FILE: &str = "/var/lib/clevo-rgb-color";
 
 const INTENSITY_FILE: &str =
     "/sys/devices/platform/tuxedo_keyboard/leds/rgb:kbd_backlight/multi_intensity";
-const SERVICE_PATH: &str = "/etc/systemd/system/tuxedo-keyboard-restore.service";
+const RESTORE_SERVICE_PATH: &str = "/etc/systemd/system/tuxedo-keyboard-restore.service";
+const SOCKET_PATH: &str = "/etc/systemd/system/clevo-rgb.socket";
+const MAIN_SERVICE_PATH: &str = "/etc/systemd/system/clevo-rgb.service";
 
-const SERVICE_CONTENT: &str = include_str!("tuxedo-keyboard-restore.service");
+const RESTORE_SERVICE_CONTENT: &str = include_str!("tuxedo-keyboard-restore.service");
+const SOCKET_CONTENT: &str = include_str!("clevo-rgb.socket");
+const MAIN_SERVICE_CONTENT: &str = include_str!("clevo-rgb.service");
 
 pub fn install() -> Result<(), String> {
     check_root()?;
@@ -24,6 +28,9 @@ pub fn install() -> Result<(), String> {
     println!("3. Configuring systemd restore service...");
     install_restore_service()?;
 
+    println!("4. Configuring systemd socket activation...");
+    install_control_units()?;
+
     println!("✓ Clevo-RGB installation completed successfully!");
     Ok(())
 }
@@ -31,12 +38,20 @@ pub fn install() -> Result<(), String> {
 pub fn uninstall() -> Result<(), String> {
     check_root()?;
 
-    println!("1. Disabling and removing systemd restore service...");
+    println!("1. Disabling and removing systemd units...");
+    let _ = Command::new("systemctl")
+        .args(["disable", "--now", "clevo-rgb.socket"])
+        .status();
+    let _ = Command::new("systemctl")
+        .args(["disable", "--now", "clevo-rgb.service"])
+        .status();
     let _ = Command::new("systemctl")
         .args(["disable", "--now", "tuxedo-keyboard-restore.service"])
         .status();
 
-    let _ = fs::remove_file(SERVICE_PATH);
+    let _ = fs::remove_file(SOCKET_PATH);
+    let _ = fs::remove_file(MAIN_SERVICE_PATH);
+    let _ = fs::remove_file(RESTORE_SERVICE_PATH);
     let _ = run_cmd("systemctl", &["daemon-reload"]);
 
     println!("2. Removing installed files...");
@@ -79,11 +94,21 @@ fn prepare_state_file() -> Result<(), String> {
 }
 
 fn install_restore_service() -> Result<(), String> {
-    fs::write(SERVICE_PATH, SERVICE_CONTENT)
+    fs::write(RESTORE_SERVICE_PATH, RESTORE_SERVICE_CONTENT)
         .map_err(|e| format!("Failed to write systemd service: {}", e))?;
 
     run_cmd("systemctl", &["daemon-reload"])?;
     run_cmd("systemctl", &["enable", "tuxedo-keyboard-restore.service"])
+}
+
+fn install_control_units() -> Result<(), String> {
+    fs::write(SOCKET_PATH, SOCKET_CONTENT)
+        .map_err(|e| format!("Failed to write systemd socket: {}", e))?;
+    fs::write(MAIN_SERVICE_PATH, MAIN_SERVICE_CONTENT)
+        .map_err(|e| format!("Failed to write systemd service: {}", e))?;
+
+    run_cmd("systemctl", &["daemon-reload"])?;
+    run_cmd("systemctl", &["enable", "--now", "clevo-rgb.socket"])
 }
 
 fn check_root() -> Result<(), String> {

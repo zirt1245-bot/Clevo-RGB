@@ -6,9 +6,9 @@
 1. Передавать в канал запрос вместе с Sender<Result<(), String>> и ждать результат
    в обработчике соединения перед ответом клиенту.
 2. Оставить немедленный "ok" только для Stop.
-3. Убрать передачу начального Request при спавне демона: спавнить пустой демон
-   и отправлять запрос через сокет/pipe.
-4. На Linux перевести main-демон на systemd socket activation.*/
+3. На Windows убрать передачу начального Request при спавне демона: спавнить пустой
+   демон и отправлять запрос через pipe (на Linux main-демон уже запускается
+   systemd socket activation).*/
 
 mod platforms;
 
@@ -81,10 +81,10 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Install service, input group, permissions and autostart
+    /// Install binary, state file, and autostart service
     Install,
 
-    /// Remove service and autostart
+    /// Remove binary, state file, and autostart service
     Uninstall,
 
     /// RGB keyboard backlight
@@ -132,6 +132,9 @@ enum Commands {
 
     #[command(hide = true)]
     Restore,
+
+    #[command(hide = true)]
+    Daemon,
 }
 
 fn parse_idle_timeout(value: &str) -> Result<Duration, String> {
@@ -154,6 +157,13 @@ fn main() {
     }
 
     let cli = Cli::parse();
+
+    // Main-демон запускается systemd как foreground-сервис и получает сокет
+    // через socket activation. До init_backend() не доходит.
+    #[cfg(target_os = "linux")]
+    if matches!(&cli.command, Some(Commands::Daemon)) {
+        platforms::linux::run_main_daemon();
+    }
 
     match cli.command {
         // Установка
@@ -321,9 +331,9 @@ fn main() {
                     println!("Idle daemon started (timeout: {:?})", timeout);
                 }
             }
-
             // --------------------------------
         }
+
         _ => {}
     }
 
@@ -338,7 +348,7 @@ fn main() {
         if let Err(e) = kb.run_command(BackendCommand::Profile(value)) {
             eprintln!("✗ Error setting profile: {}", e);
         } else {
-            println!("✓ Profile set to: {:?}", value);
+            println!("✓ Sent performance profile command to EC");
         }
     }
 }
