@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use daemon::Daemon;
 
-use crate::platforms::commands::{parse_brightness, Commands, EffectMode, Request};
+use crate::platforms::commands::{parse_brightness, Commands, EffectMode};
 use crate::platforms::name_color::get_color_by_name;
 use crate::platforms::Backend;
 use crate::PerfProfile;
@@ -40,16 +40,7 @@ impl Backend for KeyboardController {
     }
 
     fn run_command(&self, command: Commands) -> Result<(), String> {
-        if Daemon::Main.is_running() {
-            let response = Daemon::Main.send_command(&command.to_command())?;
-            if response == "ok" {
-                return Ok(());
-            }
-            return Err(response);
-        }
-
-        ensure_admin()?;
-        Daemon::Main.spawn_request(Request::Command(command))
+        self.run_main_command(&command.to_command())
     }
 
     fn set_power(&self, on: bool) -> Result<(), String> {
@@ -205,13 +196,17 @@ fn save_state(r: u8, g: u8, b: u8) {
 }
 
 impl KeyboardController {
-    fn start_effect(&self, mode: EffectMode) -> Result<(), String> {
-        if Daemon::Main.is_running() {
-            return Daemon::Main.switch_mode(mode);
+    fn run_main_command(&self, command: &str) -> Result<(), String> {
+        if !Daemon::Main.is_running() {
+            ensure_admin()?;
+            Daemon::Main.spawn_main()?;
         }
 
-        ensure_admin()?;
-        Daemon::Main.spawn_effect(mode)
+        Daemon::Main.send_ok(command)
+    }
+
+    fn start_effect(&self, mode: EffectMode) -> Result<(), String> {
+        self.run_main_command(&mode.to_command())
     }
 
     fn stop_daemon(&self) -> Result<(), String> {

@@ -82,6 +82,12 @@ Clevo-RGB led --ddp
 Clevo-RGB --profile performance
 ```
 
+## Notes
+
+• Performance Profiles: Profile switching commands (quiet, power_saving, performance, entertainment) are sent directly to the Embedded Controller (EC) without hardware acknowledgment. Support depends on your laptop model and BIOS/EC firmware revision — unsupported modes may be silently ignored.
+
+• Idle Mode (--idle): Controls backlight brightness only, so it works on top of any active static color or animation effect across both Linux and Windows.
+
 ## Driver info
 
 This tool talks to your keyboard's firmware. For Linux it uses the `tuxedo_keyboard` driver.

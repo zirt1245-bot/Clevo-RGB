@@ -22,13 +22,12 @@ use windows_sys::Win32::System::Pipes::{
 };
 
 use super::{controller, idle};
-use crate::platforms::commands::{apply_request, ActiveEffect, EffectMode, Request};
+use crate::platforms::commands::{process_pending_request, ActiveEffect, PendingRequest, Request};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 const DETACHED_PROCESS: u32 = 0x00000008;
 
 const DAEMON_ROLE_ENV: &str = "CLEVO_RGB_DAEMON_ROLE";
-const DAEMON_REQUEST_ENV: &str = "CLEVO_RGB_DAEMON_REQUEST";
 const DAEMON_IDLE_MS_ENV: &str = "CLEVO_RGB_DAEMON_IDLE_MS";
 
 const PIPE_NAME: &str = r"\\.\pipe\clevo_rgb";
@@ -62,22 +61,10 @@ impl Daemon {
         is_service_alive(&self.pid_file())
     }
 
-    pub fn spawn_request(self, request: Request) -> Result<(), String> {
+    pub fn spawn_main(self) -> Result<(), String> {
         debug_assert_eq!(self, Daemon::Main);
-        let command = match request {
-            Request::Command(command) => command.to_command(),
-            Request::SetMode(mode) => mode.to_command(),
-            Request::Stop => "stop".to_string(),
-        };
-        let envs = [
-            (DAEMON_ROLE_ENV, "main".to_string()),
-            (DAEMON_REQUEST_ENV, command),
-        ];
+        let envs = [(DAEMON_ROLE_ENV, "main".to_string())];
         spawn_at(&envs, &self.pid_file(), self.label())
-    }
-
-    pub fn spawn_effect(self, mode: EffectMode) -> Result<(), String> {
-        self.spawn_request(Request::SetMode(mode))
     }
 
     pub fn spawn_idle(self, timeout: Duration) -> Result<(), String> {
@@ -124,8 +111,8 @@ impl Daemon {
         Ok(response.trim().to_string())
     }
 
-    pub fn switch_mode(self, mode: EffectMode) -> Result<(), String> {
-        let response = self.send_command(&mode.to_command())?;
+    pub fn send_ok(self, command: &str) -> Result<(), String> {
+        let response = self.send_command(command)?;
         if response == "ok" {
             Ok(())
         } else {
@@ -140,19 +127,7 @@ pub fn run_daemon_from_env() -> Option<i32> {
     let role = std::env::var(DAEMON_ROLE_ENV).ok()?;
 
     let code = match role.as_str() {
-        "main" => {
-            let request = match std::env::var(DAEMON_REQUEST_ENV)
-                .ok()
-                .and_then(|value| Request::parse(&value).ok())
-            {
-                Some(request) => request,
-                None => {
-                    eprintln!("✗ Invalid {} value", DAEMON_REQUEST_ENV);
-                    return Some(1);
-                }
-            };
-            run_main_daemon(request)
-        }
+        "main" => run_main_daemon(),
         "idle" => {
             let timeout_ms = match std::env::var(DAEMON_IDLE_MS_ENV)
                 .ok()
@@ -194,7 +169,7 @@ fn cleanup_main_daemon() {
     let _ = fs::remove_file(Daemon::Main.pid_file());
 }
 
-pub fn run_main_daemon(initial_request: Request) -> ! {
+pub fn run_main_daemon() -> ! {
     // Сначала поднимаем pipe: клиент сможет подключиться и поставить команду
     // в очередь, пока WMI-контроллер ещё инициализируется.
     let rx = match start_pipe_server() {
@@ -219,29 +194,12 @@ pub fn run_main_daemon(initial_request: Request) -> ! {
     let mut active: Option<ActiveEffect> = None;
     let mut last_color: Option<(u8, u8, u8)> = None;
 
-    match apply_request(initial_request, &mut active, &mut last_color, &kb) {
-        Ok(false) => {}
-        Ok(true) => {
-            cleanup_main_daemon();
-            std::process::exit(0);
-        }
-        Err(e) => {
-            eprintln!("✗ {}", e);
-            cleanup_main_daemon();
-            std::process::exit(1);
-        }
-    }
-
     loop {
         let mut stop = false;
-        while let Ok(request) = rx.try_recv() {
-            match apply_request(request, &mut active, &mut last_color, &kb) {
-                Ok(true) => {
-                    stop = true;
-                    break;
-                }
-                Ok(false) => {}
-                Err(e) => eprintln!("✗ {}", e),
+        while let Ok(pending) = rx.try_recv() {
+            if process_pending_request(pending, &mut active, &mut last_color, &kb) {
+                stop = true;
+                break;
             }
         }
         if stop {
@@ -267,23 +225,21 @@ pub fn run_main_daemon(initial_request: Request) -> ! {
             }
         }
 
-        let request = match active.as_ref() {
+        let pending = match active.as_ref() {
             Some(effect) => match rx.recv_timeout(effect.frame_interval()) {
-                Ok(request) => Some(request),
+                Ok(pending) => Some(pending),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => break,
             },
             None => match rx.recv() {
-                Ok(request) => Some(request),
+                Ok(pending) => Some(pending),
                 Err(_) => break,
             },
         };
 
-        if let Some(request) = request {
-            match apply_request(request, &mut active, &mut last_color, &kb) {
-                Ok(true) => break,
-                Ok(false) => {}
-                Err(e) => eprintln!("✗ {}", e),
+        if let Some(pending) = pending {
+            if process_pending_request(pending, &mut active, &mut last_color, &kb) {
+                break;
             }
         }
     }
@@ -292,14 +248,14 @@ pub fn run_main_daemon(initial_request: Request) -> ! {
     std::process::exit(0);
 }
 
-fn start_pipe_server() -> Result<Receiver<Request>, String> {
+fn start_pipe_server() -> Result<Receiver<PendingRequest>, String> {
     start_pipe_server_on(PIPE_NAME)
 }
 
-fn start_pipe_server_on(pipe_name: &str) -> Result<Receiver<Request>, String> {
+fn start_pipe_server_on(pipe_name: &str) -> Result<Receiver<PendingRequest>, String> {
     let first_pipe = create_pipe_file(pipe_name, true)?;
     let pipe_name = pipe_name.to_string();
-    let (tx, rx) = mpsc::channel::<Request>();
+    let (tx, rx) = mpsc::channel::<PendingRequest>();
 
     thread::spawn(move || {
         let mut next_pipe = Some(first_pipe);
@@ -322,7 +278,7 @@ fn start_pipe_server_on(pipe_name: &str) -> Result<Receiver<Request>, String> {
     Ok(rx)
 }
 
-fn handle_pipe_client(pipe: File, tx: Sender<Request>) {
+fn handle_pipe_client(pipe: File, tx: Sender<PendingRequest>) {
     let mut reader = BufReader::new(pipe);
     let mut line = String::new();
     if reader.read_line(&mut line).is_err() {
@@ -335,12 +291,29 @@ fn handle_pipe_client(pipe: File, tx: Sender<Request>) {
             // завершить процесс, не успев отправить ответ.
             let _ = reader.get_mut().write_all(b"ok\n");
             let _ = reader.get_mut().flush();
-            let _ = tx.send(Request::Stop);
+            let _ = tx.send(PendingRequest {
+                request: Request::Stop,
+                reply: None,
+            });
         }
         Ok(request) => {
-            let response = match tx.send(request) {
-                Ok(()) => "ok\n".to_string(),
-                Err(_) => "error: daemon is stopping\n".to_string(),
+            let (reply_tx, reply_rx) = mpsc::channel();
+            if tx
+                .send(PendingRequest {
+                    request,
+                    reply: Some(reply_tx),
+                })
+                .is_err()
+            {
+                let _ = reader.get_mut().write_all(b"error: daemon is stopping\n");
+                let _ = reader.get_mut().flush();
+                return;
+            }
+
+            let response = match reply_rx.recv() {
+                Ok(Ok(())) => "ok\n".to_string(),
+                Ok(Err(e)) => format!("error: {}\n", e),
+                Err(_) => "error: daemon stopped\n".to_string(),
             };
             let _ = reader.get_mut().write_all(response.as_bytes());
             let _ = reader.get_mut().flush();
@@ -510,7 +483,6 @@ fn spawn_at(envs: &[(&str, String)], pid_file: &Path, label: &str) -> Result<(),
     let mut command = Command::new(current_exe);
     command
         .env_remove(DAEMON_ROLE_ENV)
-        .env_remove(DAEMON_REQUEST_ENV)
         .env_remove(DAEMON_IDLE_MS_ENV);
     for (key, value) in envs {
         command.env(key, value);
@@ -570,6 +542,7 @@ fn stop_service(pid_file: &Path, label: &str) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platforms::commands::EffectMode;
     use std::process::Stdio;
 
     fn test_pipe_name(name: &str) -> String {
@@ -577,7 +550,7 @@ mod tests {
     }
 
     #[test]
-    fn pipe_roundtrip_sends_command_and_response() {
+    fn pipe_roundtrip_sends_command_and_waits_for_result() {
         let pipe_name = test_pipe_name("roundtrip");
         let rx = start_pipe_server_on(&pipe_name).unwrap();
 
@@ -585,14 +558,55 @@ mod tests {
         writeln!(client, "breath 1 2 3").unwrap();
         client.flush().unwrap();
 
-        let mut response = String::new();
-        client.read_to_string(&mut response).unwrap();
-
-        assert_eq!(response.trim(), "ok");
+        let pending = rx.recv_timeout(Duration::from_secs(1)).unwrap();
         assert_eq!(
-            rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+            pending.request,
             Request::SetMode(EffectMode::Breath { r: 1, g: 2, b: 3 })
         );
+        pending.reply.unwrap().send(Ok(())).unwrap();
+
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        assert_eq!(response.trim(), "ok");
+    }
+
+    #[test]
+    fn pipe_receives_command_error() {
+        let pipe_name = test_pipe_name("command-error");
+        let rx = start_pipe_server_on(&pipe_name).unwrap();
+
+        let mut client = open_pipe_client_on(&pipe_name).unwrap();
+        writeln!(client, "color 1 2 3").unwrap();
+        client.flush().unwrap();
+
+        let pending = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        pending
+            .reply
+            .unwrap()
+            .send(Err("WMI write failed".to_string()))
+            .unwrap();
+
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        assert_eq!(response.trim(), "error: WMI write failed");
+    }
+
+    #[test]
+    fn pipe_stop_replies_immediately_without_result_channel() {
+        let pipe_name = test_pipe_name("stop");
+        let rx = start_pipe_server_on(&pipe_name).unwrap();
+
+        let mut client = open_pipe_client_on(&pipe_name).unwrap();
+        writeln!(client, "stop").unwrap();
+        client.flush().unwrap();
+
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        assert_eq!(response.trim(), "ok");
+
+        let pending = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(pending.request, Request::Stop);
+        assert!(pending.reply.is_none());
     }
 
     #[test]

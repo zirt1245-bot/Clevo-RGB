@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use nix::unistd::{fork, setsid, ForkResult};
 
-use crate::platforms::commands::{apply_request, ActiveEffect, Request};
+use crate::platforms::commands::process_pending_request;
+use crate::platforms::commands::{ActiveEffect, PendingRequest, Request};
 use crate::platforms::linux::{KeyboardController, LED};
 
 pub(super) const MAIN_SOCKET_PATH: &str = "/run/clevo_rgb.sock";
@@ -255,7 +256,7 @@ fn write_led(r: u8, g: u8, b: u8) -> Result<(), String> {
         .map_err(|e| format!("Failed to write LED {}: {}", LED, e))
 }
 
-fn handle_client(mut stream: UnixStream, tx: Sender<Request>) {
+fn handle_client(mut stream: UnixStream, tx: Sender<PendingRequest>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let Ok(cloned) = stream.try_clone() else {
         return;
@@ -267,17 +268,33 @@ fn handle_client(mut stream: UnixStream, tx: Sender<Request>) {
     }
 
     match Request::parse(line.trim()) {
-        Ok(request @ Request::Stop) => {
+        Ok(Request::Stop) => {
             // Сначала отвечаем, потом будим главный цикл: он может сразу
             // завершить процесс, не успев отправить ответ.
             let _ = stream.write_all(b"ok\n");
             let _ = stream.flush();
-            let _ = tx.send(request);
+            let _ = tx.send(PendingRequest {
+                request: Request::Stop,
+                reply: None,
+            });
         }
         Ok(request) => {
-            let response = match tx.send(request) {
-                Ok(()) => "ok\n".to_string(),
-                Err(_) => "error: daemon is stopping\n".to_string(),
+            let (reply_tx, reply_rx) = mpsc::channel();
+            if tx
+                .send(PendingRequest {
+                    request,
+                    reply: Some(reply_tx),
+                })
+                .is_err()
+            {
+                let _ = stream.write_all(b"error: daemon is stopping\n");
+                return;
+            }
+
+            let response = match reply_rx.recv() {
+                Ok(Ok(())) => "ok\n".to_string(),
+                Ok(Err(e)) => format!("error: {}\n", e),
+                Err(_) => "error: daemon stopped\n".to_string(),
             };
             let _ = stream.write_all(response.as_bytes());
         }
@@ -333,7 +350,7 @@ pub fn run_main_daemon() -> ! {
         }
     };
 
-    let (tx, rx) = mpsc::channel::<Request>();
+    let (tx, rx) = mpsc::channel::<PendingRequest>();
     let accept_tx = tx.clone();
     std::thread::spawn(move || loop {
         match listener.accept() {
@@ -344,7 +361,10 @@ pub fn run_main_daemon() -> ! {
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => {
                 eprintln!("✗ Failed to accept daemon connection: {}", e);
-                let _ = accept_tx.send(Request::Stop);
+                let _ = accept_tx.send(PendingRequest {
+                    request: Request::Stop,
+                    reply: None,
+                });
                 break;
             }
         }
@@ -356,14 +376,10 @@ pub fn run_main_daemon() -> ! {
 
     loop {
         let mut stop = false;
-        while let Ok(request) = rx.try_recv() {
-            match apply_request(request, &mut active, &mut last_color, &kb) {
-                Ok(true) => {
-                    stop = true;
-                    break;
-                }
-                Ok(false) => {}
-                Err(e) => eprintln!("✗ {}", e),
+        while let Ok(pending) = rx.try_recv() {
+            if process_pending_request(pending, &mut active, &mut last_color, &kb) {
+                stop = true;
+                break;
             }
         }
         if stop {
@@ -389,23 +405,21 @@ pub fn run_main_daemon() -> ! {
             }
         }
 
-        let request = match active.as_ref() {
+        let pending = match active.as_ref() {
             Some(effect) => match rx.recv_timeout(effect.frame_interval()) {
-                Ok(request) => Some(request),
+                Ok(pending) => Some(pending),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => break,
             },
             None => match rx.recv() {
-                Ok(request) => Some(request),
+                Ok(pending) => Some(pending),
                 Err(_) => break,
             },
         };
 
-        if let Some(request) = request {
-            match apply_request(request, &mut active, &mut last_color, &kb) {
-                Ok(true) => break,
-                Ok(false) => {}
-                Err(e) => eprintln!("✗ {}", e),
+        if let Some(pending) = pending {
+            if process_pending_request(pending, &mut active, &mut last_color, &kb) {
+                break;
             }
         }
     }
@@ -526,24 +540,63 @@ mod tests {
     }
 
     #[test]
-    fn socket_client_sends_mode_request() {
+    fn socket_client_sends_mode_request_and_waits_for_result() {
         let (mut client, server) = UnixStream::pair().unwrap();
         let (tx, rx) = mpsc::channel();
         let handle = std::thread::spawn(move || handle_client(server, tx));
 
         writeln!(client, "breath 10 20 30").unwrap();
-        let mut response = String::new();
-        client.read_to_string(&mut response).unwrap();
-
-        assert_eq!(response.trim(), "ok");
+        let pending = rx.recv_timeout(Duration::from_secs(1)).unwrap();
         assert_eq!(
-            rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+            pending.request,
             Request::SetMode(EffectMode::Breath {
                 r: 10,
                 g: 20,
                 b: 30
             })
         );
+        pending.reply.unwrap().send(Ok(())).unwrap();
+
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        assert_eq!(response.trim(), "ok");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn socket_client_receives_command_error() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || handle_client(server, tx));
+
+        writeln!(client, "color 1 2 3").unwrap();
+        let pending = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        pending
+            .reply
+            .unwrap()
+            .send(Err("Failed to write LED".to_string()))
+            .unwrap();
+
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        assert_eq!(response.trim(), "error: Failed to write LED");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn socket_stop_replies_immediately_without_result_channel() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || handle_client(server, tx));
+
+        writeln!(client, "stop").unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+
+        assert_eq!(response.trim(), "ok");
+        let pending = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(pending.request, Request::Stop);
+        assert!(pending.reply.is_none());
         handle.join().unwrap();
     }
 

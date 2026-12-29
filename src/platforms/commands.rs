@@ -1,3 +1,4 @@
+use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use crate::platforms::server::UdpColorServer;
@@ -271,6 +272,38 @@ pub fn execute_command(command: Commands, kb: &dyn Backend) -> Result<(), String
         Commands::Brightness(level) => kb.set_brightness(&level.to_string()),
         Commands::Profile(profile) => kb.set_profile_ec(profile),
     }
+}
+
+/// Запрос, пришедший от клиента. Для обычных команд клиент ждёт результат
+/// применения; для `Stop` ответ отправляется сразу в обработчике соединения.
+pub struct PendingRequest {
+    pub request: Request,
+    pub reply: Option<Sender<Result<(), String>>>,
+}
+
+/// Применяет запрос и отправляет результат ожидающему клиенту.
+/// Возвращает `true`, если демон должен завершиться.
+pub(crate) fn process_pending_request(
+    pending: PendingRequest,
+    active: &mut Option<ActiveEffect>,
+    last_color: &mut Option<(u8, u8, u8)>,
+    kb: &dyn Backend,
+) -> bool {
+    let result = apply_request(pending.request, active, last_color, kb);
+    let should_stop = matches!(result, Ok(true));
+
+    if let Err(e) = &result {
+        eprintln!("✗ {}", e);
+    }
+    if let Some(reply) = pending.reply {
+        let reply_result = match result {
+            Ok(_) => Ok(()),
+            Err(e) => Err(e),
+        };
+        let _ = reply.send(reply_result);
+    }
+
+    should_stop
 }
 
 /// Применяет запрос к демону.
