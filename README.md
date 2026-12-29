@@ -1,5 +1,9 @@
 # Clevo-RGB
 
+[![Build](https://github.com/zirt1245-bot/Clevo-RGB/actions/workflows/rust.yml/badge.svg)](https://github.com/zirt1245-bot/Clevo-RGB/actions/workflows/rust.yml)
+[![Release](https://img.shields.io/github/v/release/zirt1245-bot/Clevo-RGB)](https://github.com/zirt1245-bot/Clevo-RGB/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/zirt1245-bot/Clevo-RGB)](LICENSE)
+
 Small tool to change your single-zone keyboard backlight color.
 
 ## What it does
@@ -7,12 +11,72 @@ Small tool to change your single-zone keyboard backlight color.
 - Set a solid color (red, green, blue, etc)
 - Turn the backlight on or off
 - Adjust brightness (0-255 or percentages; 0 turns the backlight off)
-- Run rainbow animation
-- Run breathing (color fades in and out)
+- Run rainbow, breathing, and christmas animations
 - Fade out backlight on keyboard inactivity
 - Switch laptop performance profiles
 - Sync with OpenRGB via E1.31 or DDP protocols
 - Stop any running effects
+
+## Installation
+
+### Option 1: Download a pre-built binary
+
+Grab the latest release binary from the [Releases page](https://github.com/zirt1245-bot/Clevo-RGB/releases/latest).
+
+**Linux:**
+
+```bash
+curl -L https://github.com/zirt1245-bot/Clevo-RGB/releases/latest/download/Clevo-RGB-linux-x86_64 -o Clevo-RGB
+chmod +x Clevo-RGB
+sudo ./Clevo-RGB install
+```
+
+**Windows:** download `Clevo-RGB-windows-x86_64.exe` from the [latest release](https://github.com/zirt1245-bot/Clevo-RGB/releases/latest/download/Clevo-RGB-windows-x86_64.exe), optionally rename it to `Clevo-RGB.exe`, then from an elevated terminal (Run as administrator) in the download folder run:
+
+```powershell
+.\Clevo-RGB.exe install
+```
+
+### Option 2: Build from source
+
+Requires the Rust toolchain:
+
+```bash
+git clone https://github.com/zirt1245-bot/Clevo-RGB.git
+cd Clevo-RGB
+cargo build --release
+```
+
+**Linux:**
+
+```bash
+sudo ./target/release/Clevo-RGB install
+```
+
+**Windows** (elevated terminal):
+
+```powershell
+.\target\release\Clevo-RGB.exe install
+```
+
+### What `install` does
+
+- **Linux:** copies the binary to `/usr/local/bin/`, sets up a systemd service to restore the color on boot, and enables systemd socket activation for the control daemon.
+- **Windows:** copies the binary to `%ProgramFiles%\Clevo-RGB`, adds it to the system PATH, stores color state in `%ProgramData%\Clevo-RGB`, and registers a scheduled task to restore the last color on logon.
+
+### Uninstall
+
+**Linux:**
+
+```bash
+sudo Clevo-RGB uninstall
+```
+
+**Windows** (elevated terminal):
+
+```powershell
+Clevo-RGB.exe uninstall
+```
 
 ## Linux (Tuxedo)
 
@@ -23,7 +87,7 @@ The program writes directly to `/sys/devices/platform/tuxedo_keyboard/leds/rgb:k
 To use `--idle` without root privileges, your user needs read access to `/dev/input/event*` (evdev). Add your user to the `input` group and log out and back in:
 
 ```bash
-sudo usermod -aG input \$USER
+sudo usermod -aG input $USER
 ```
 
 ## Windows
@@ -41,8 +105,9 @@ Tested on **GIGABYTE G6X9KG** only, but should work on other Clevo-based devices
 Clevo-RGB led -c 255 100 50
 Clevo-RGB led -c FFFFFF
 
-# Set color by name
+# Set color by name (list all available names)
 Clevo-RGB led --color red
+Clevo-RGB led --list-colors
 
 # Turn off
 Clevo-RGB led --off
@@ -59,6 +124,9 @@ Clevo-RGB led --rainbow
 
 # Breathing effect
 Clevo-RGB led --breath red
+
+# Christmas effect
+Clevo-RGB led --christmas
 
 # Idle fade-out: wake on any key press, fade out after 5s of inactivity
 Clevo-RGB led --idle
@@ -84,9 +152,8 @@ Clevo-RGB --profile performance
 
 ## Notes
 
-• Performance Profiles: Profile switching commands (quiet, power_saving, performance, entertainment) are sent directly to the Embedded Controller (EC) without hardware acknowledgment. Support depends on your laptop model and BIOS/EC firmware revision — unsupported modes may be silently ignored.
-
-• Idle Mode (--idle): Controls backlight brightness only, so it works on top of any active static color or animation effect across both Linux and Windows.
+- **Performance Profiles:** Profile switching commands (quiet, power_saving, performance, entertainment) are sent directly to the Embedded Controller (EC) without hardware acknowledgment. Support depends on your laptop model and BIOS/EC firmware revision — unsupported modes may be silently ignored.
+- **Idle Mode (`--idle`):** Controls backlight brightness only, so it works on top of any active static color or animation effect across both Linux and Windows.
 
 ## Driver info
 
@@ -102,7 +169,7 @@ You can sync your keyboard backlight with OpenRGB using either the **DDP** or **
 
 ### Option 1: DDP (Recommended)
 
-1. Run `Clevo-RGB --ddp` in listener mode.
+1. Run `Clevo-RGB led --ddp` in listener mode.
 2. Open **OpenRGB** and go to **Settings** -> **DDP Devices** (or **Add Device** -> **DDP**).
 3. Add a new device with the following parameters:
    - **IP Address:** `127.0.0.1`
@@ -113,7 +180,7 @@ You can sync your keyboard backlight with OpenRGB using either the **DDP** or **
 
 ### Option 2: E1.31
 
-1. Run `Clevo-RGB --e131` in listener mode.
+1. Run `Clevo-RGB led --e131` in listener mode.
 2. Open **OpenRGB** and go to **Settings** -> **E1.31 Devices**.
 3. Add a new device with the following parameters:
    - **IP Address:** `127.0.0.1`
@@ -124,41 +191,3 @@ You can sync your keyboard backlight with OpenRGB using either the **DDP** or **
 4. Click **Save** and rescan devices to start controlling your keyboard from OpenRGB.
 
 You can enable the SDK server to allow other utilities to connect.
-
-## Build & Install
-
-Build the release binary first:
-
-```bash
-cargo build --release
-```
-
-### Linux
-
-Install the binary to /usr/local/bin/, set up a systemd service to restore the color on boot, and enable systemd socket activation for the control daemon:
-
-```bash
-sudo ./target/release/Clevo-RGB install
-```
-
-To remove the binary, state, and service:
-
-```bash
-sudo Clevo-RGB uninstall
-```
-
-### Windows
-
-Open an elevated terminal (Run as administrator) and run:
-
-```bash
-.\target\release\Clevo-RGB.exe install
-```
-
-This copies the binary to %ProgramFiles%\Clevo-RGB, adds it to the system PATH, saves color state in %ProgramData%\Clevo-RGB, and registers a scheduled task to restore the last color on logon.
-
-To remove everything cleanly:
-
-```bash
-Clevo-RGB.exe uninstall
-```

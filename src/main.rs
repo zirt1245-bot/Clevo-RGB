@@ -477,3 +477,8 @@ mod tests {
         }
     }
 }
+
+/* git add *files or .* && git commit -m "*text*" && git push && git tag v*version* && git push origin v*version*
+ *
+ * Text options: feat:, refactor:, fix:, docs:, ci:, chore:
+ */
