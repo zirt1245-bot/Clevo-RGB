@@ -13,7 +13,7 @@ use crate::platforms::commands::process_pending_request;
 use crate::platforms::commands::{ActiveEffect, PendingRequest, Request};
 use crate::platforms::linux::{KeyboardController, LED};
 
-pub(super) const MAIN_SOCKET_PATH: &str = "/run/clevo_rgb.sock";
+pub(super) const MAIN_SOCKET_PATH: &str = "/run/clevo_ctl.sock";
 const SD_LISTEN_FDS_START: i32 = 3;
 
 // Main-демоном управляет systemd через socket activation.
@@ -26,12 +26,12 @@ pub enum Daemon {
 impl Daemon {
     // Путь к pid
     fn pid_file(self) -> PathBuf {
-        Path::new("/run").join("clevo-rgb-idle.pid")
+        Path::new("/run").join("clevo-ctl-idle.pid")
     }
 
     // Путь к сокету
     pub fn socket_path(self) -> PathBuf {
-        Path::new("/run").join("clevo-rgb-idle.sock")
+        Path::new("/run").join("clevo-ctl-idle.sock")
     }
 
     // Плашки
@@ -120,7 +120,7 @@ fn send_command_to(path: &Path, label: &str, command: &str) -> Result<String, St
 
 pub fn send_main_command(command: &str) -> Result<(), String> {
     let response = send_command_to(Path::new(MAIN_SOCKET_PATH), "Daemon", command)
-        .map_err(|e| format!("{} (is clevo-rgb.socket enabled?)", e))?;
+        .map_err(|e| format!("{} (is clevo-ctl.socket enabled?)", e))?;
     if response == "ok" {
         Ok(())
     } else {
@@ -312,7 +312,7 @@ fn take_systemd_listener() -> Result<UnixListener, String> {
         Ok(pid) if pid == current_pid => {}
         _ => {
             return Err(
-                "Main daemon must be started by systemd socket activation (clevo-rgb.socket)"
+                "Main daemon must be started by systemd socket activation (clevo-ctl.socket)"
                     .to_string(),
             );
         }
@@ -531,11 +531,11 @@ mod tests {
     fn idle_daemon_uses_run_paths() {
         assert_eq!(
             Daemon::Idle.pid_file(),
-            Path::new("/run").join("clevo-rgb-idle.pid")
+            Path::new("/run").join("clevo-ctl-idle.pid")
         );
         assert_eq!(
             Daemon::Idle.socket_path(),
-            Path::new("/run").join("clevo-rgb-idle.sock")
+            Path::new("/run").join("clevo-ctl-idle.sock")
         );
     }
 

@@ -1,0 +1,11 @@
+[Unit]
+Description=Clevo-ctl daemon
+Requires=clevo-ctl.socket
+After=clevo-ctl.socket
+After=tuxedo-keyboard-restore.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/Clevo-ctl daemon
+Restart=on-failure
+RestartSec=1

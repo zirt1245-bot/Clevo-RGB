@@ -27,10 +27,10 @@ use crate::platforms::commands::{process_pending_request, ActiveEffect, PendingR
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 const DETACHED_PROCESS: u32 = 0x00000008;
 
-const DAEMON_ROLE_ENV: &str = "CLEVO_RGB_DAEMON_ROLE";
-const DAEMON_IDLE_MS_ENV: &str = "CLEVO_RGB_DAEMON_IDLE_MS";
+const DAEMON_ROLE_ENV: &str = "CLEVO_CTL_DAEMON_ROLE";
+const DAEMON_IDLE_MS_ENV: &str = "CLEVO_CTL_DAEMON_IDLE_MS";
 
-const PIPE_NAME: &str = r"\\.\pipe\clevo_rgb";
+const PIPE_NAME: &str = r"\\.\pipe\clevo_ctl";
 // Аналог chmod 0666 у Unix-сокета: SYSTEM/Administrators — полный доступ,
 // обычные локальные пользователи — чтение/запись команд.
 const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;AU)";
@@ -44,8 +44,8 @@ pub enum Daemon {
 impl Daemon {
     fn pid_file(self) -> PathBuf {
         let name = match self {
-            Daemon::Main => "clevo_rgb.pid",
-            Daemon::Idle => "clevo-rgb-idle.pid",
+            Daemon::Main => "clevo_ctl.pid",
+            Daemon::Idle => "clevo-ctl-idle.pid",
         };
         std::env::temp_dir().join(name)
     }
@@ -546,7 +546,7 @@ mod tests {
     use std::process::Stdio;
 
     fn test_pipe_name(name: &str) -> String {
-        format!(r"\\.\pipe\clevo_rgb_test_{}_{}", std::process::id(), name)
+        format!(r"\\.\pipe\clevo_ctl_test_{}_{}", std::process::id(), name)
     }
 
     #[test]
@@ -741,11 +741,11 @@ mod tests {
     fn main_daemon_keeps_legacy_pid_file_name() {
         assert_eq!(
             Daemon::Main.pid_file(),
-            std::env::temp_dir().join("clevo_rgb.pid")
+            std::env::temp_dir().join("clevo_ctl.pid")
         );
         assert_eq!(
             Daemon::Idle.pid_file(),
-            std::env::temp_dir().join("clevo-rgb-idle.pid")
+            std::env::temp_dir().join("clevo-ctl-idle.pid")
         );
         assert_eq!(Daemon::Main.label(), "Daemon");
         assert_eq!(Daemon::Idle.label(), "Idle daemon");

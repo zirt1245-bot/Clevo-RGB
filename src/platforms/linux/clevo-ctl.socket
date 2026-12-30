@@ -1,0 +1,9 @@
+[Unit]
+Description=Clevo-ctl control socket
+
+[Socket]
+ListenStream=/run/clevo_ctl.sock
+SocketMode=0666
+
+[Install]
+WantedBy=sockets.target

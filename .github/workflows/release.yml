@@ -14,11 +14,11 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            bin_name: Clevo-RGB
-            asset_name: Clevo-RGB-linux-x86_64
+            bin_name: Clevo-ctl
+            asset_name: Clevo-ctl-linux-x86_64
           - os: windows-latest
-            bin_name: Clevo-RGB.exe
-            asset_name: Clevo-RGB-windows-x86_64.exe
+            bin_name: Clevo-ctl.exe
+            asset_name: Clevo-ctl-windows-x86_64.exe
 
     runs-on: ${{ matrix.os }}
 

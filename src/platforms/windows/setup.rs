@@ -8,7 +8,7 @@ use crate::platforms::windows::data_dir;
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-const TASK_NAME: &str = "Clevo-RGB Restore";
+const TASK_NAME: &str = "Clevo-ctl Restore";
 
 const ENV_REG_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
 
@@ -17,7 +17,7 @@ pub fn install() -> Result<(), String> {
 
     println!("1. Installing binary...");
     let install_dir = windows_install_dir();
-    let installed_exe = install_dir.join("Clevo-RGB.exe");
+    let installed_exe = install_dir.join("Clevo-ctl.exe");
     let current_exe =
         std::env::current_exe().map_err(|e| format!("Failed to get current binary path: {}", e))?;
 
@@ -78,7 +78,7 @@ pub fn install() -> Result<(), String> {
         ],
     )?;
 
-    println!("✓ Clevo-RGB installation completed successfully!");
+    println!("✓ Clevo-ctl installation completed successfully!");
     Ok(())
 }
 
@@ -108,7 +108,7 @@ pub fn uninstall() -> Result<(), String> {
     }
 
     println!("4. Removing installed binary...");
-    let installed_exe = install_dir.join("Clevo-RGB.exe");
+    let installed_exe = install_dir.join("Clevo-ctl.exe");
     if !install_dir.exists() {
         println!("   Install directory not found (skipped).");
     } else {
@@ -139,7 +139,7 @@ pub fn uninstall() -> Result<(), String> {
         }
     }
 
-    println!("✓ Clevo-RGB uninstallation completed successfully!");
+    println!("✓ Clevo-ctl uninstallation completed successfully!");
     Ok(())
 }
 
@@ -160,7 +160,7 @@ fn windows_install_dir() -> PathBuf {
     std::env::var_os("ProgramFiles")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
-        .join("Clevo-RGB")
+        .join("Clevo-ctl")
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {

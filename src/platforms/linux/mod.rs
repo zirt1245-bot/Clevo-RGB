@@ -20,7 +20,7 @@ use daemon::{send_main_command, stop_main_daemon, Daemon};
 pub const LED: &str =
     "/sys/devices/platform/tuxedo_keyboard/leds/rgb:kbd_backlight/multi_intensity";
 const BRIGHTNESS: &str = "/sys/devices/platform/tuxedo_keyboard/leds/rgb:kbd_backlight/brightness";
-const STATE_FILE: &str = "/var/lib/clevo-rgb-color";
+pub(super) const STATE_FILE: &str = "/var/lib/clevo-ctl-color";
 
 pub struct KeyboardController;
 

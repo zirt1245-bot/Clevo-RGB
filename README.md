@@ -1,8 +1,8 @@
-# Clevo-RGB
+# Clevo-ctl
 
-[![Build](https://github.com/zirt1245-bot/Clevo-RGB/actions/workflows/rust.yml/badge.svg)](https://github.com/zirt1245-bot/Clevo-RGB/actions/workflows/rust.yml)
-[![Release](https://img.shields.io/github/v/release/zirt1245-bot/Clevo-RGB)](https://github.com/zirt1245-bot/Clevo-RGB/releases/latest)
-[![License: MIT](https://img.shields.io/github/license/zirt1245-bot/Clevo-RGB)](LICENSE)
+[![Build](https://github.com/zirt1245-bot/Clevo-ctl/actions/workflows/rust.yml/badge.svg)](https://github.com/zirt1245-bot/Clevo-ctl/actions/workflows/rust.yml)
+[![Release](https://img.shields.io/github/v/release/zirt1245-bot/Clevo-ctl)](https://github.com/zirt1245-bot/Clevo-ctl/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/zirt1245-bot/Clevo-ctl)](LICENSE)
 
 Small tool to change your single-zone keyboard backlight color.
 
@@ -21,20 +21,20 @@ Small tool to change your single-zone keyboard backlight color.
 
 ### Option 1: Download a pre-built binary
 
-Grab the latest release binary from the [Releases page](https://github.com/zirt1245-bot/Clevo-RGB/releases/latest).
+Grab the latest release binary from the [Releases page](https://github.com/zirt1245-bot/Clevo-ctl/releases/latest).
 
 **Linux:**
 
 ```bash
-curl -L https://github.com/zirt1245-bot/Clevo-RGB/releases/latest/download/Clevo-RGB-linux-x86_64 -o Clevo-RGB
-chmod +x Clevo-RGB
-sudo ./Clevo-RGB install
+curl -L https://github.com/zirt1245-bot/Clevo-ctl/releases/latest/download/Clevo-ctl-linux-x86_64 -o Clevo-ctl
+chmod +x Clevo-ctl
+sudo ./Clevo-ctl install
 ```
 
-**Windows:** download `Clevo-RGB-windows-x86_64.exe` from the [latest release](https://github.com/zirt1245-bot/Clevo-RGB/releases/latest/download/Clevo-RGB-windows-x86_64.exe), optionally rename it to `Clevo-RGB.exe`, then from an elevated terminal (Run as administrator) in the download folder run:
+**Windows:** download `Clevo-ctl-windows-x86_64.exe` from the [latest release](https://github.com/zirt1245-bot/Clevo-ctl/releases/latest/download/Clevo-ctl-windows-x86_64.exe), optionally rename it to `Clevo-ctl.exe`, then from an elevated terminal (Run as administrator) in the download folder run:
 
 ```powershell
-.\Clevo-RGB.exe install
+.\Clevo-ctl.exe install
 ```
 
 ### Option 2: Build from source
@@ -42,40 +42,40 @@ sudo ./Clevo-RGB install
 Requires the Rust toolchain:
 
 ```bash
-git clone https://github.com/zirt1245-bot/Clevo-RGB.git
-cd Clevo-RGB
+git clone https://github.com/zirt1245-bot/Clevo-ctl.git
+cd Clevo-ctl
 cargo build --release
 ```
 
 **Linux:**
 
 ```bash
-sudo ./target/release/Clevo-RGB install
+sudo ./target/release/Clevo-ctl install
 ```
 
 **Windows** (elevated terminal):
 
 ```powershell
-.\target\release\Clevo-RGB.exe install
+.\target\release\Clevo-ctl.exe install
 ```
 
 ### What `install` does
 
 - **Linux:** copies the binary to `/usr/local/bin/`, sets up a systemd service to restore the color on boot, and enables systemd socket activation for the control daemon.
-- **Windows:** copies the binary to `%ProgramFiles%\Clevo-RGB`, adds it to the system PATH, stores color state in `%ProgramData%\Clevo-RGB`, and registers a scheduled task to restore the last color on logon.
+- **Windows:** copies the binary to `%ProgramFiles%\Clevo-ctl`, adds it to the system PATH, stores color state in `%ProgramData%\Clevo-ctl`, and registers a scheduled task to restore the last color on logon.
 
 ### Uninstall
 
 **Linux:**
 
 ```bash
-sudo Clevo-RGB uninstall
+sudo Clevo-ctl uninstall
 ```
 
 **Windows** (elevated terminal):
 
 ```powershell
-Clevo-RGB.exe uninstall
+Clevo-ctl.exe uninstall
 ```
 
 ## Linux (Tuxedo)
@@ -102,52 +102,52 @@ Tested on **GIGABYTE G6X9KG** only, but should work on other Clevo-based devices
 
 ```bash
 # Set color by RGB or HEX values
-Clevo-RGB led -c 255 100 50
-Clevo-RGB led -c FFFFFF
+Clevo-ctl led -c 255 100 50
+Clevo-ctl led -c FFFFFF
 
 # Set color by name (list all available names)
-Clevo-RGB led --color red
-Clevo-RGB led --list-colors
+Clevo-ctl led --color red
+Clevo-ctl led --list-colors
 
 # Turn off
-Clevo-RGB led --off
+Clevo-ctl led --off
 
 # Turn on
-Clevo-RGB led --on
+Clevo-ctl led --on
 
 # Brightness (0-255 or 0-100%; 0 turns the backlight off)
-Clevo-RGB led --brightness 128
-Clevo-RGB led --brightness 50%
+Clevo-ctl led --brightness 128
+Clevo-ctl led --brightness 50%
 
 # Rainbow effect
-Clevo-RGB led --rainbow
+Clevo-ctl led --rainbow
 
 # Breathing effect
-Clevo-RGB led --breath red
+Clevo-ctl led --breath red
 
 # Christmas effect
-Clevo-RGB led --christmas
+Clevo-ctl led --christmas
 
 # Idle fade-out: wake on any key press, fade out after 5s of inactivity
-Clevo-RGB led --idle
+Clevo-ctl led --idle
 
 # Idle fade-out with custom timeout in seconds
-Clevo-RGB led --idle 3
+Clevo-ctl led --idle 3
 
 # Idle fade-out on top of another effect (controls only brightness)
-Clevo-RGB led --idle 3 --breath red
+Clevo-ctl led --idle 3 --breath red
 
 # Stop effects and the idle daemon
-Clevo-RGB --stop
+Clevo-ctl --stop
 
 # Listen for E1.31
-Clevo-RGB led --e131
+Clevo-ctl led --e131
 
 # Listen for DDP
-Clevo-RGB led --ddp
+Clevo-ctl led --ddp
 
 # Change profile mode
-Clevo-RGB --profile performance
+Clevo-ctl --profile performance
 ```
 
 ## Notes
@@ -169,7 +169,7 @@ You can sync your keyboard backlight with OpenRGB using either the **DDP** or **
 
 ### Option 1: DDP (Recommended)
 
-1. Run `Clevo-RGB led --ddp` in listener mode.
+1. Run `Clevo-ctl led --ddp` in listener mode.
 2. Open **OpenRGB** and go to **Settings** -> **DDP Devices** (or **Add Device** -> **DDP**).
 3. Add a new device with the following parameters:
    - **IP Address:** `127.0.0.1`
@@ -180,7 +180,7 @@ You can sync your keyboard backlight with OpenRGB using either the **DDP** or **
 
 ### Option 2: E1.31
 
-1. Run `Clevo-RGB led --e131` in listener mode.
+1. Run `Clevo-ctl led --e131` in listener mode.
 2. Open **OpenRGB** and go to **Settings** -> **E1.31 Devices**.
 3. Add a new device with the following parameters:
    - **IP Address:** `127.0.0.1`

@@ -194,7 +194,7 @@ mod tests {
     }
 }
 
-/* Clevo-RGB (Get-CimClass -Namespace root/WMI -ClassName CLEVO_GET).CimClassMethods.Name
+/* Clevo-ctl (Get-CimClass -Namespace root/WMI -ClassName CLEVO_GET).CimClassMethods.Name
 GetEvent
 Package1
 Package2

@@ -3,18 +3,19 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
-const BIN_PATH: &str = "/usr/local/bin/Clevo-RGB";
-const STATE_FILE: &str = "/var/lib/clevo-rgb-color";
+use super::STATE_FILE;
+
+const BIN_PATH: &str = "/usr/local/bin/Clevo-ctl";
 
 const INTENSITY_FILE: &str =
     "/sys/devices/platform/tuxedo_keyboard/leds/rgb:kbd_backlight/multi_intensity";
 const RESTORE_SERVICE_PATH: &str = "/etc/systemd/system/tuxedo-keyboard-restore.service";
-const SOCKET_PATH: &str = "/etc/systemd/system/clevo-rgb.socket";
-const MAIN_SERVICE_PATH: &str = "/etc/systemd/system/clevo-rgb.service";
+const SOCKET_PATH: &str = "/etc/systemd/system/clevo-ctl.socket";
+const MAIN_SERVICE_PATH: &str = "/etc/systemd/system/clevo-ctl.service";
 
 const RESTORE_SERVICE_CONTENT: &str = include_str!("tuxedo-keyboard-restore.service");
-const SOCKET_CONTENT: &str = include_str!("clevo-rgb.socket");
-const MAIN_SERVICE_CONTENT: &str = include_str!("clevo-rgb.service");
+const SOCKET_CONTENT: &str = include_str!("clevo-ctl.socket");
+const MAIN_SERVICE_CONTENT: &str = include_str!("clevo-ctl.service");
 
 pub fn install() -> Result<(), String> {
     check_root()?;
@@ -31,7 +32,7 @@ pub fn install() -> Result<(), String> {
     println!("4. Configuring systemd socket activation...");
     install_control_units()?;
 
-    println!("✓ Clevo-RGB installation completed successfully!");
+    println!("✓ Clevo-ctl installation completed successfully!");
     Ok(())
 }
 
@@ -40,10 +41,10 @@ pub fn uninstall() -> Result<(), String> {
 
     println!("1. Disabling and removing systemd units...");
     let _ = Command::new("systemctl")
-        .args(["disable", "--now", "clevo-rgb.socket"])
+        .args(["disable", "--now", "clevo-ctl.socket"])
         .status();
     let _ = Command::new("systemctl")
-        .args(["disable", "--now", "clevo-rgb.service"])
+        .args(["disable", "--now", "clevo-ctl.service"])
         .status();
     let _ = Command::new("systemctl")
         .args(["disable", "--now", "tuxedo-keyboard-restore.service"])
@@ -58,7 +59,7 @@ pub fn uninstall() -> Result<(), String> {
     let _ = fs::remove_file(STATE_FILE);
     let _ = fs::remove_file(BIN_PATH);
 
-    println!("✓ Clevo-RGB uninstallation completed successfully!");
+    println!("✓ Clevo-ctl uninstallation completed successfully!");
     Ok(())
 }
 
@@ -66,7 +67,7 @@ fn install_binary() -> Result<(), String> {
     let current_exe =
         std::env::current_exe().map_err(|e| format!("Failed to get current binary path: {}", e))?;
 
-    // Копируем, только если запускаем не из /usr/local/bin/Clevo-RGB
+    // Копируем, только если запускаем не из /usr/local/bin/Clevo-ctl
     if current_exe != Path::new(BIN_PATH) {
         fs::copy(&current_exe, BIN_PATH)
             .map_err(|e| format!("Failed to copy binary to {}: {}", BIN_PATH, e))?;
@@ -108,7 +109,7 @@ fn install_control_units() -> Result<(), String> {
         .map_err(|e| format!("Failed to write systemd service: {}", e))?;
 
     run_cmd("systemctl", &["daemon-reload"])?;
-    run_cmd("systemctl", &["enable", "--now", "clevo-rgb.socket"])
+    run_cmd("systemctl", &["enable", "--now", "clevo-ctl.socket"])
 }
 
 fn check_root() -> Result<(), String> {
@@ -120,7 +121,7 @@ fn check_root() -> Result<(), String> {
     let uid = String::from_utf8_lossy(&status.stdout).trim().to_string();
     if uid != "0" {
         return Err(
-            "Root privileges required. Please run with sudo: sudo ./Clevo-RGB install".into(),
+            "Root privileges required. Please run with sudo: sudo ./Clevo-ctl install".into(),
         );
     }
     Ok(())

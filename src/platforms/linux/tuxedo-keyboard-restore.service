@@ -4,7 +4,7 @@ After=systemd-modules-load.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/Clevo-RGB restore
+ExecStart=/usr/local/bin/Clevo-ctl restore
 
 [Install]
 WantedBy=multi-user.target

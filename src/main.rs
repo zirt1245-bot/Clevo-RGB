@@ -39,7 +39,7 @@ pub enum PerfProfile {
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "Clevo-RGB",
+    name = "Clevo-ctl",
     version,
     about = "Control keyboard backlight color and effects",
     styles = help_styles(),
@@ -47,13 +47,13 @@ pub enum PerfProfile {
     after_help = {
 "Examples:
   Led:
-    Clevo-RGB led -c red
-    Clevo-RGB led --breath 255 0 128
-    Clevo-RGB led --idle 5
-    Clevo-RGB led -b 50%
-    Clevo-RGB led --list-colors
+    Clevo-ctl led -c red
+    Clevo-ctl led --breath 255 0 128
+    Clevo-ctl led --idle 5
+    Clevo-ctl led -b 50%
+    Clevo-ctl led --list-colors
   Ctl:
-    Clevo-RGB --profile performance"
+    Clevo-ctl --profile performance"
     },
 )]
 struct Cli {
@@ -429,23 +429,23 @@ mod tests {
 
     #[test]
     fn idle_without_value_uses_default_timeout() {
-        let cli = Cli::try_parse_from(["Clevo-RGB", "led", "--idle"]).unwrap();
+        let cli = Cli::try_parse_from(["Clevo-ctl", "led", "--idle"]).unwrap();
         let (idle, _) = led_args(cli);
         assert_eq!(idle, Some(Duration::from_secs(5)));
     }
 
     #[test]
     fn idle_with_explicit_timeout() {
-        let cli = Cli::try_parse_from(["Clevo-RGB", "led", "--idle", "3"]).unwrap();
+        let cli = Cli::try_parse_from(["Clevo-ctl", "led", "--idle", "3"]).unwrap();
         assert_eq!(led_args(cli).0, Some(Duration::from_secs(3)));
 
-        let cli = Cli::try_parse_from(["Clevo-RGB", "led", "--idle=2.5"]).unwrap();
+        let cli = Cli::try_parse_from(["Clevo-ctl", "led", "--idle=2.5"]).unwrap();
         assert_eq!(led_args(cli).0, Some(Duration::from_millis(2500)));
     }
 
     #[test]
     fn idle_before_another_flag_keeps_default() {
-        let cli = Cli::try_parse_from(["Clevo-RGB", "led", "--idle", "--breath", "red"]).unwrap();
+        let cli = Cli::try_parse_from(["Clevo-ctl", "led", "--idle", "--breath", "red"]).unwrap();
         let (idle, breath) = led_args(cli);
         assert_eq!(idle, Some(Duration::from_secs(5)));
         assert_eq!(breath, Some(vec!["red".to_string()]));
@@ -454,7 +454,7 @@ mod tests {
     #[test]
     fn idle_with_timeout_and_another_flag() {
         let cli =
-            Cli::try_parse_from(["Clevo-RGB", "led", "--idle", "3", "--breath", "red"]).unwrap();
+            Cli::try_parse_from(["Clevo-ctl", "led", "--idle", "3", "--breath", "red"]).unwrap();
         let (idle, breath) = led_args(cli);
         assert_eq!(idle, Some(Duration::from_secs(3)));
         assert_eq!(breath, Some(vec!["red".to_string()]));
@@ -462,7 +462,7 @@ mod tests {
 
     #[test]
     fn idle_absent_by_default() {
-        let cli = Cli::try_parse_from(["Clevo-RGB", "led", "-c", "red"]).unwrap();
+        let cli = Cli::try_parse_from(["Clevo-ctl", "led", "-c", "red"]).unwrap();
         let (idle, _) = led_args(cli);
         assert_eq!(idle, None);
     }
@@ -471,7 +471,7 @@ mod tests {
     fn idle_rejects_invalid_timeout() {
         for bad in ["0", "-1", "abc", "NaN", "inf", "999999"] {
             assert!(
-                Cli::try_parse_from(["Clevo-RGB", "led", "--idle", bad]).is_err(),
+                Cli::try_parse_from(["Clevo-ctl", "led", "--idle", bad]).is_err(),
                 "expected '{bad}' to be rejected"
             );
         }

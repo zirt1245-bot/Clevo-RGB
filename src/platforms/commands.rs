@@ -5,6 +5,7 @@ use crate::platforms::server::UdpColorServer;
 use crate::platforms::{Backend, Color};
 use crate::PerfProfile;
 
+// можно попробовать добавить .toml файл для констант
 pub(crate) const E131_ADDR: &str = "127.0.0.1:5568";
 pub(crate) const DDP_ADDR: &str = "127.0.0.1:4048";
 

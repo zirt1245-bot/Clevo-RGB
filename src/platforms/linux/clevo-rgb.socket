@@ -1,9 +1,0 @@
-[Unit]
-Description=Clevo-RGB control socket
-
-[Socket]
-ListenStream=/run/clevo_rgb.sock
-SocketMode=0666
-
-[Install]
-WantedBy=sockets.target
