@@ -3,6 +3,7 @@ mod platforms;
 use clap::builder::styling::{AnsiColor, Effects, Styles};
 use clap::Subcommand;
 use clap::{Parser, ValueEnum};
+use colored::Colorize;
 use platforms::backend;
 use platforms::commands::{parse_brightness, Commands as BackendCommand};
 use platforms::Backend;
@@ -44,17 +45,7 @@ pub enum PerfProfile {
     about = "Control keyboard backlight color and effects",
     styles = help_styles(),
     arg_required_else_help = true,
-    after_help = {
-"Examples:
-  Led:
-    Clevo-ctl led -c red
-    Clevo-ctl led --breath 255 0 128
-    Clevo-ctl led --idle 5
-    Clevo-ctl led -b 50%
-    Clevo-ctl led --list-colors
-  Ctl:
-    Clevo-ctl --profile performance"
-    },
+    after_help = { after_help_text() },
 )]
 struct Cli {
     #[command(subcommand)]
@@ -136,6 +127,81 @@ fn parse_idle_timeout(value: &str) -> Result<Duration, String> {
         return Err("Idle timeout must not exceed 86400 seconds".to_string());
     }
     Ok(Duration::from_secs_f32(seconds))
+}
+
+#[cfg(target_os = "linux")]
+fn get_system_model() -> Option<String> {
+    let vendor = std::fs::read_to_string("/sys/class/dmi/id/sys_vendor").ok()?;
+    let product = std::fs::read_to_string("/sys/class/dmi/id/product_name").ok()?;
+    Some(format!("{} {}", vendor.trim(), product.trim()))
+}
+
+#[cfg(target_os = "windows")]
+fn get_system_model() -> Option<String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+
+    fn read(name: &str) -> Option<String> {
+        let subkey: Vec<u16> = r"HARDWARE\DESCRIPTION\System\BIOS"
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        let mut buf = [0u16; 128];
+        let mut size = (buf.len() * 2) as u32;
+        let err = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                PCWSTR(subkey.as_ptr()),
+                PCWSTR(name.as_ptr()),
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr().cast()),
+                Some(&mut size),
+            )
+        };
+        (err == ERROR_SUCCESS).then(|| {
+            let len = (size as usize / 2).saturating_sub(1).min(buf.len());
+            String::from_utf16_lossy(&buf[..len]).to_string()
+        })
+    }
+
+    Some(format!(
+        "{} {}",
+        read("SystemManufacturer")?,
+        read("SystemProductName")?
+    ))
+}
+
+fn is_tested_model(model: &str) -> bool {
+    matches!(model.to_lowercase().as_str(), "gigabyte g6x9kg")
+}
+
+fn is_tested_hardware() -> bool {
+    is_tested_model(&get_system_model().unwrap_or_default())
+}
+
+fn after_help_for(tested: bool) -> String {
+    let examples = "\
+Examples:
+  Led:
+    Clevo-ctl led -c red
+    Clevo-ctl led --breath 255 0 128
+    Clevo-ctl led --idle 5
+    Clevo-ctl led -b 50%
+    Clevo-ctl led --list-colors
+  Ctl:
+    Clevo-ctl --profile performance";
+
+    match tested {
+        true => examples.to_string(),
+        false => format!("{examples}\n\nWarning: tested on GIGABYTE G6X9KG only"),
+    }
+}
+
+fn after_help_text() -> String {
+    after_help_for(is_tested_hardware())
 }
 
 fn main() {
@@ -236,7 +302,7 @@ fn main() {
                         if let Err(e) = kb.run_command(BackendCommand::Color { r, g, b }) {
                             eprintln!("❌ Error setting color: {}", e);
                         } else {
-                            println!("Color set to: {}", args.join(" "));
+                            println!("Color set to: {}", args.join(" ").truecolor(r, g, b));
                         }
                     }
                     Err(e) => eprintln!("❌ Error: {}", e),
@@ -475,6 +541,42 @@ mod tests {
                 "expected '{bad}' to be rejected"
             );
         }
+    }
+
+    #[test]
+    fn tested_model_matching() {
+        assert!(is_tested_model("GIGABYTE G6X9KG"));
+        assert!(is_tested_model("gigabyte g6x9kg"));
+        assert!(!is_tested_model("GIGABYTE G6X9KE"));
+        assert!(!is_tested_model("ASUS ROG Strix G16"));
+        assert!(!is_tested_model(""));
+    }
+
+    #[test]
+    fn after_help_hides_warning_on_tested_model() {
+        let help = after_help_for(true);
+        assert!(help.starts_with("Examples:"));
+        assert!(help.contains("Clevo-ctl led --list-colors"));
+        assert!(!help.contains("Warning"));
+    }
+
+    #[test]
+    fn after_help_warns_on_other_hardware() {
+        let help = after_help_for(false);
+        assert!(help.starts_with("Examples:"));
+        assert!(help.ends_with("\n\nWarning: tested on GIGABYTE G6X9KG only"));
+    }
+
+    #[test]
+    fn cli_help_uses_dynamic_after_help() {
+        use clap::CommandFactory;
+
+        let help = Cli::command().render_long_help().to_string();
+        assert!(help.contains("Examples:"));
+        assert_eq!(
+            help.contains("Warning: tested on GIGABYTE G6X9KG only"),
+            !is_tested_hardware()
+        );
     }
 }
 
