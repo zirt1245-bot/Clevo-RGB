@@ -11,7 +11,7 @@ use nix::unistd::{fork, setsid, ForkResult};
 
 use crate::platforms::commands::process_pending_request;
 use crate::platforms::commands::{ActiveEffect, PendingRequest, Request};
-use crate::platforms::linux::{KeyboardController, LED};
+use crate::platforms::linux::{Controller, LED};
 
 pub(super) const MAIN_SOCKET_PATH: &str = "/run/clevo_ctl.sock";
 const SD_LISTEN_FDS_START: i32 = 3;
@@ -339,8 +339,8 @@ fn take_systemd_listener() -> Result<UnixListener, String> {
     Ok(listener)
 }
 
-// Один главный демон: получает Unix-сокет от systemd, выполняет команды
-// и крутит активный эффект в одном потоке.
+/// Один главный демон: получает Unix-сокет от systemd, выполняет команды
+/// и крутит активный эффект в одном потоке.
 pub fn run_main_daemon() -> ! {
     let listener = match take_systemd_listener() {
         Ok(listener) => listener,
@@ -370,7 +370,7 @@ pub fn run_main_daemon() -> ! {
         }
     });
 
-    let kb = KeyboardController;
+    let kb = Controller;
     let mut active: Option<ActiveEffect> = None;
     let mut last_color: Option<(u8, u8, u8)> = None;
 

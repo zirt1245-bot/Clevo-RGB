@@ -5,7 +5,7 @@ use clap::Subcommand;
 use clap::{Parser, ValueEnum};
 use colored::Colorize;
 use platforms::backend;
-use platforms::commands::{parse_brightness, Commands as BackendCommand};
+use platforms::commands::{parse_brightness, Commands as BackendCommand, Request};
 use platforms::Backend;
 use platforms::Color;
 use std::io::Write;
@@ -53,6 +53,9 @@ struct Cli {
     /// Stop any daemon
     #[arg(long, short)]
     stop: bool,
+    /// Standby mode
+    #[arg(long)]
+    standby: bool,
     /// Change profile mode (might not work) [default: entertainment]
     #[arg(long, num_args = 0..=1, value_enum, require_equals = false, default_missing_value = "entertainment", value_name = "PROFILE")]
     profile: Option<PerfProfile>,
@@ -398,6 +401,13 @@ fn main() {
         }
     }
 
+    // поставить в ожидание
+    if cli.standby {
+        if let Err(e) = kb.run_request(Request::Standby) {
+            eprintln!("✗ Error setting standby: {}", e)
+        }
+    }
+
     if let Some(value) = cli.profile {
         if let Err(e) = kb.run_command(BackendCommand::Profile(value)) {
             eprintln!("✗ Error setting profile: {}", e);
@@ -565,6 +575,15 @@ mod tests {
         let help = after_help_for(false);
         assert!(help.starts_with("Examples:"));
         assert!(help.ends_with("\n\nWarning: tested on GIGABYTE G6X9KG only"));
+    }
+
+    #[test]
+    fn standby_test() {
+        assert_eq!(Request::parse("standby"), Ok(Request::Standby));
+        assert_eq!(
+            Request::parse(&Request::Standby.to_command()),
+            Ok(Request::Standby)
+        );
     }
 
     #[test]

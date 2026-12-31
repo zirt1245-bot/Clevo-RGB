@@ -156,8 +156,8 @@ pub fn run_daemon_from_env() -> Option<i32> {
 }
 
 fn run_idle_daemon(timeout: Duration) -> Result<(), String> {
-    let controller = controller::KeyboardController::new()
-        .map_err(|e| format!("WMI initialization failed: {:?}", e))?;
+    let controller =
+        controller::Controller::new().map_err(|e| format!("WMI initialization failed: {:?}", e))?;
     idle::run_daemon(timeout, idle::MAX_BRIGHTNESS, |level| {
         controller
             .set_brightness(level)
@@ -181,7 +181,7 @@ pub fn run_main_daemon() -> ! {
         }
     };
 
-    let controller = match controller::KeyboardController::new() {
+    let controller = match controller::Controller::new() {
         Ok(controller) => controller,
         Err(e) => {
             eprintln!("✗ WMI initialization failed: {:?}", e);
@@ -189,7 +189,7 @@ pub fn run_main_daemon() -> ! {
             std::process::exit(1);
         }
     };
-    let kb = super::KeyboardController { controller };
+    let kb = super::Controller { controller };
 
     let mut active: Option<ActiveEffect> = None;
     let mut last_color: Option<(u8, u8, u8)> = None;

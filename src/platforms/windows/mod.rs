@@ -11,18 +11,18 @@ use std::time::Duration;
 
 use daemon::Daemon;
 
-use crate::platforms::commands::{parse_brightness, Commands, EffectMode};
+use crate::platforms::commands::{parse_brightness, Commands, EffectMode, Request};
 use crate::platforms::name_color::get_color_by_name;
 use crate::platforms::Backend;
 use crate::PerfProfile;
 
 pub use daemon::run_daemon_from_env;
 
-pub struct KeyboardController {
-    controller: controller::KeyboardController,
+pub struct Controller {
+    controller: controller::Controller,
 }
 
-impl Backend for KeyboardController {
+impl Backend for Controller {
     fn set_color(&self, color: super::Color) -> Result<(), String> {
         let (r, g, b) = match color {
             super::Color::Name(name) => get_color_by_name(name).map_err(|e| e.to_string())?,
@@ -40,6 +40,10 @@ impl Backend for KeyboardController {
     }
 
     fn run_command(&self, command: Commands) -> Result<(), String> {
+        self.run_main_command(&command.to_command())
+    }
+
+    fn run_request(&self, command: Request) -> Result<(), String> {
         self.run_main_command(&command.to_command())
     }
 
@@ -195,7 +199,7 @@ fn save_state(r: u8, g: u8, b: u8) {
     let _ = fs::write(&path, format!("{} {} {}", r, g, b));
 }
 
-impl KeyboardController {
+impl Controller {
     fn run_main_command(&self, command: &str) -> Result<(), String> {
         if !Daemon::Main.is_running() {
             ensure_admin()?;
@@ -227,12 +231,12 @@ fn ensure_admin() -> Result<(), String> {
     }
 }
 
-pub fn init_backend() -> Result<KeyboardController, String> {
+pub fn init_backend() -> Result<Controller, String> {
     println!("Initializing WMI connection...");
-    match controller::KeyboardController::new() {
+    match controller::Controller::new() {
         Ok(kb) => {
             println!("Connected to CLEVO_GET WMI endpoint");
-            Ok(KeyboardController { controller: kb })
+            Ok(Controller { controller: kb })
         }
         Err(e) => {
             eprintln!("Failed to connect to WMI: {:?}", e);

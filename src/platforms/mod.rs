@@ -4,7 +4,7 @@ pub mod server;
 
 use std::time::Duration;
 
-use self::commands::Commands;
+use self::commands::{Commands, Request};
 use crate::PerfProfile;
 
 #[cfg(target_os = "windows")]
@@ -27,6 +27,7 @@ pub enum Color<'a> {
 pub trait Backend {
     fn set_color(&self, color: Color) -> Result<(), String>;
     fn run_command(&self, command: Commands) -> Result<(), String>;
+    fn run_request(&self, command: Request) -> Result<(), String>;
     fn set_power(&self, on: bool) -> Result<(), String>;
     fn set_brightness(&self, level: &str) -> Result<(), String>;
     fn set_background_rainbow(&self, on: bool) -> Result<(), String>;

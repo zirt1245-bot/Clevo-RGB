@@ -16,11 +16,11 @@ const BRIGHTNESS_CMD: u32 = 0xF400_0000;
 const KB_DISABLE: u32 = 3_758_096_391; // wmiDisableKBcode
 const KB_ENABLE: u32 = 3_758_616_577; // wmiEnableKBcode
 
-pub struct KeyboardController {
+pub struct Controller {
     wmi: WmiConnection,
 }
 
-impl KeyboardController {
+impl Controller {
     pub fn new() -> Result<Self> {
         Ok(Self {
             wmi: WmiConnection::new()?,

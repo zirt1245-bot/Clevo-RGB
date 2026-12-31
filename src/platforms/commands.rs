@@ -147,13 +147,26 @@ pub enum Request {
     Command(Commands),
     SetMode(EffectMode),
     Stop,
+    Standby,
 }
 
 impl Request {
+    pub fn to_command(self) -> String {
+        match self {
+            Request::Command(command) => command.to_command(),
+            Request::SetMode(mode) => mode.to_command(),
+            Request::Stop => "stop".to_string(),
+            Request::Standby => "standby".to_string(),
+        }
+    }
+
     pub fn parse(line: &str) -> Result<Self, String> {
         let line = line.trim();
         if line == "stop" {
             return Ok(Request::Stop);
+        }
+        if line == "standby" {
+            return Ok(Request::Standby);
         }
 
         match line.split_whitespace().next().unwrap_or("") {
@@ -317,6 +330,11 @@ pub(crate) fn apply_request(
 ) -> Result<bool, String> {
     match request {
         Request::Stop => Ok(true),
+        Request::Standby => {
+            *active = None;
+            *last_color = None;
+            Ok(false)
+        }
         Request::SetMode(mode) => {
             let effect = ActiveEffect::start(mode)?;
             *active = Some(effect);
@@ -504,6 +522,10 @@ mod tests {
             execute_command(command, self)
         }
 
+        fn run_request(&self, _command: Request) -> Result<(), String> {
+            Ok(())
+        }
+
         fn set_power(&self, on: bool) -> Result<(), String> {
             self.record(format!("power {}", on));
             Ok(())
@@ -650,5 +672,22 @@ mod tests {
     fn test_hsv_half_brightness() {
         // v=0.5 → colors at half intensity
         assert_eq!(hsv_to_rgb(0.0, 1.0, 0.5), (127, 0, 0));
+    }
+
+    #[test]
+    fn standby_clears_active_effect_but_keeps_daemon() {
+        let kb = MockBackend::new();
+        let mut active = Some(ActiveEffect::Rainbow {
+            start: Instant::now(),
+        });
+        let mut last_color = Some((255, 255, 255));
+
+        assert_eq!(
+            apply_request(Request::Standby, &mut active, &mut last_color, &kb),
+            Ok(false)
+        );
+        assert!(active.is_none());
+        assert_eq!(last_color, None);
+        assert!(kb.take_calls().is_empty());
     }
 }

@@ -6,11 +6,11 @@ use crate::PerfProfile;
 
 pub(crate) const TUXEDO_IO: &str = "/dev/tuxedo_io";
 
-const MAGIC_READ_CL: u8 = 0xEC + 1;
+const _MAGIC_READ_CL: u8 = 0xEC + 1;
 const MAGIC_WRITE_CL: u8 = 0xEC + 2;
 
 // Генерируем функции-обертки (используем *const i32 / *mut i32, чтобы размер в коде ioctl был 8 байт)
-ioctl_read!(r_cl_faninfo1, MAGIC_READ_CL, 0x10, *mut i32);
+ioctl_read!(r_cl_faninfo1, _MAGIC_READ_CL, 0x10, *mut i32);
 ioctl_write_ptr!(w_cl_fanspeed, MAGIC_WRITE_CL, 0x10, *const i32);
 ioctl_write_ptr!(w_cl_fanauto, MAGIC_WRITE_CL, 0x11, *const i32);
 ioctl_write_ptr!(w_cl_perf_profile, MAGIC_WRITE_CL, 0x15, *const i32);

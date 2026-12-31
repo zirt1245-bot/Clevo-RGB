@@ -10,7 +10,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::name_color::get_color_by_name;
-use crate::platforms::commands::{Commands, EffectMode};
+use crate::platforms::commands::{Commands, EffectMode, Request};
 use crate::platforms::linux::tuxedo_io::TUXEDO_IO;
 use crate::platforms::{Backend, Color};
 use crate::PerfProfile;
@@ -22,9 +22,9 @@ pub const LED: &str =
 const BRIGHTNESS: &str = "/sys/devices/platform/tuxedo_keyboard/leds/rgb:kbd_backlight/brightness";
 pub(super) const STATE_FILE: &str = "/var/lib/clevo-ctl-color";
 
-pub struct KeyboardController;
+pub struct Controller;
 
-impl Backend for KeyboardController {
+impl Backend for Controller {
     fn set_color(&self, color: super::Color) -> Result<(), String> {
         let (r, g, b) = match color {
             super::Color::Name(name) => get_color_by_name(name).map_err(|e| e.to_string())?,
@@ -40,7 +40,10 @@ impl Backend for KeyboardController {
         send_main_command(&command.to_command())
     }
 
-    // TODO: добавить в state_file яркость, при включении проверять яркость в файле и от туда уже включать заданую яркость
+    fn run_request(&self, command: Request) -> Result<(), String> {
+        send_main_command(&command.to_command())
+    }
+
     fn set_power(&self, on: bool) -> Result<(), String> {
         let value = if on { "255" } else { "0" };
         fs::write(BRIGHTNESS, value).map_err(|e| format!("Failed to set power: {}", e))
@@ -156,7 +159,7 @@ impl Backend for KeyboardController {
     }
 }
 
-impl KeyboardController {
+impl Controller {
     fn start_effect(&self, mode: EffectMode) -> Result<(), String> {
         send_main_command(&mode.to_command())
     }
@@ -188,7 +191,7 @@ fn load_rgb() -> Result<(u8, u8, u8), String> {
 }
 
 // Иницилизация
-pub fn init_backend() -> Result<KeyboardController, String> {
+pub fn init_backend() -> Result<Controller, String> {
     println!("Checking Tuxedo Driver...");
 
     if !Path::new(LED).exists() {
@@ -202,5 +205,5 @@ pub fn init_backend() -> Result<KeyboardController, String> {
     }
 
     println!("Tuxedo Driver detected");
-    Ok(KeyboardController)
+    Ok(Controller)
 }
