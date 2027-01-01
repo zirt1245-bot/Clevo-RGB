@@ -11,7 +11,7 @@ use nix::unistd::{fork, setsid, ForkResult};
 
 use crate::platforms::commands::process_pending_request;
 use crate::platforms::commands::{ActiveEffect, PendingRequest, Request};
-use crate::platforms::linux::{Controller, LED};
+use crate::platforms::linux::{led, Controller};
 
 pub(super) const MAIN_SOCKET_PATH: &str = "/run/clevo_ctl.sock";
 const SD_LISTEN_FDS_START: i32 = 3;
@@ -252,8 +252,7 @@ fn try_stop(pid_file: &Path, label: &str) -> Result<bool, String> {
 }
 
 fn write_led(r: u8, g: u8, b: u8) -> Result<(), String> {
-    fs::write(LED, format!("{} {} {}", r, g, b))
-        .map_err(|e| format!("Failed to write LED {}: {}", LED, e))
+    led::set_color(r, g, b)
 }
 
 fn handle_client(mut stream: UnixStream, tx: Sender<PendingRequest>) {

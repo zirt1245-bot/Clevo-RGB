@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::daemon::Daemon;
 use super::input_monitor;
-use super::BRIGHTNESS;
+use super::led;
 
 pub const GAMMA: f32 = 2.2;
 const FRAME_INTERVAL: Duration = Duration::from_millis(20);
@@ -289,7 +289,7 @@ pub(super) fn run_daemon(timeout: Duration, initial_level: u8) -> ! {
 
         let level = fade.update(dt, idle, &cfg);
         if last_sent != Some(level) {
-            if fs::write(BRIGHTNESS, level.to_string()).is_err() {
+            if led::set_brightness(level).is_err() {
                 break;
             }
             last_sent = Some(level);
@@ -309,18 +309,6 @@ pub(super) fn run_daemon(timeout: Duration, initial_level: u8) -> ! {
 
     let _ = fs::remove_file(&sock_path);
     std::process::exit(0);
-}
-
-pub(super) fn read_brightness_level() -> Result<u8, String> {
-    let content = fs::read_to_string(BRIGHTNESS)
-        .map_err(|e| format!("Failed to read brightness from {}: {}", BRIGHTNESS, e))?;
-    content.trim().parse::<u8>().map_err(|_| {
-        format!(
-            "Invalid brightness value in {}: '{}'",
-            BRIGHTNESS,
-            content.trim()
-        )
-    })
 }
 
 #[cfg(test)]

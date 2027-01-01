@@ -1,5 +1,5 @@
 [Unit]
-Description=Restore tuxedo_keyboard RGB color on boot
+Description=Restore Clevo keyboard backlight color on boot
 After=systemd-modules-load.service
 
 [Service]

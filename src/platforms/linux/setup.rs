@@ -3,17 +3,15 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
-use super::STATE_FILE;
+use super::{BRIGHTNESS_FILE, STATE_FILE};
 
 const BIN_PATH: &str = "/usr/local/bin/Clevo-ctl";
 
-const INTENSITY_FILE: &str =
-    "/sys/devices/platform/tuxedo_keyboard/leds/rgb:kbd_backlight/multi_intensity";
-const RESTORE_SERVICE_PATH: &str = "/etc/systemd/system/tuxedo-keyboard-restore.service";
+const RESTORE_SERVICE_PATH: &str = "/etc/systemd/system/clevo-keyboard-restore.service";
 const SOCKET_PATH: &str = "/etc/systemd/system/clevo-ctl.socket";
 const MAIN_SERVICE_PATH: &str = "/etc/systemd/system/clevo-ctl.service";
 
-const RESTORE_SERVICE_CONTENT: &str = include_str!("tuxedo-keyboard-restore.service");
+const RESTORE_SERVICE_CONTENT: &str = include_str!("clevo-keyboard-restore.service");
 const SOCKET_CONTENT: &str = include_str!("clevo-ctl.socket");
 const MAIN_SERVICE_CONTENT: &str = include_str!("clevo-ctl.service");
 
@@ -57,6 +55,7 @@ pub fn uninstall() -> Result<(), String> {
 
     println!("2. Removing installed files...");
     let _ = fs::remove_file(STATE_FILE);
+    let _ = fs::remove_file(BRIGHTNESS_FILE);
     let _ = fs::remove_file(BIN_PATH);
 
     println!("✓ Clevo-ctl uninstallation completed successfully!");
@@ -79,19 +78,29 @@ fn install_binary() -> Result<(), String> {
 }
 
 fn prepare_state_file() -> Result<(), String> {
-    let path = Path::new(STATE_FILE);
+    let color_path = Path::new(STATE_FILE);
+    let has_saved_color = color_path
+        .metadata()
+        .map(|metadata| metadata.len() > 0)
+        .unwrap_or(false);
 
-    // Если файл уже содержит сохранённый цвет, не перезаписываем его.
-    if path.exists()
-        && fs::metadata(path)
-            .map(|metadata| metadata.len() > 0)
-            .unwrap_or(false)
-    {
-        return Ok(());
+    if !has_saved_color {
+        fs::write(color_path, "255 255 255")
+            .map_err(|e| format!("Failed to write {}: {}", STATE_FILE, e))?;
     }
 
-    let initial_color = fs::read_to_string(INTENSITY_FILE).unwrap_or_default();
-    fs::write(path, initial_color).map_err(|e| format!("Failed to write {}: {}", STATE_FILE, e))
+    let brightness_path = Path::new(BRIGHTNESS_FILE);
+    let has_saved_brightness = brightness_path
+        .metadata()
+        .map(|metadata| metadata.len() > 0)
+        .unwrap_or(false);
+
+    if !has_saved_brightness {
+        fs::write(brightness_path, "255")
+            .map_err(|e| format!("Failed to write {}: {}", BRIGHTNESS_FILE, e))?;
+    }
+
+    Ok(())
 }
 
 fn install_restore_service() -> Result<(), String> {

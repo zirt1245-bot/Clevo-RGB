@@ -51,10 +51,10 @@ struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
     /// Stop any daemon
-    #[arg(long, short)]
+    #[arg(long)]
     stop: bool,
     /// Standby mode
-    #[arg(long)]
+    #[arg(long, short)]
     standby: bool,
     /// Change profile mode (might not work) [default: entertainment]
     #[arg(long, num_args = 0..=1, value_enum, require_equals = false, default_missing_value = "entertainment", value_name = "PROFILE")]

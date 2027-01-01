@@ -1,26 +1,23 @@
 mod daemon;
 mod idle;
 mod input_monitor;
+mod led;
+mod module;
 pub mod setup;
-mod tuxedo_io;
 
 use std::fs;
-use std::fs::OpenOptions;
 use std::path::Path;
 use std::time::Duration;
 
 use crate::name_color::get_color_by_name;
-use crate::platforms::commands::{Commands, EffectMode, Request};
-use crate::platforms::linux::tuxedo_io::TUXEDO_IO;
+use crate::platforms::commands::{parse_brightness, Commands, EffectMode, Request};
 use crate::platforms::{Backend, Color};
 use crate::PerfProfile;
 pub use daemon::run_main_daemon;
 use daemon::{send_main_command, stop_main_daemon, Daemon};
 
-pub const LED: &str =
-    "/sys/devices/platform/tuxedo_keyboard/leds/rgb:kbd_backlight/multi_intensity";
-const BRIGHTNESS: &str = "/sys/devices/platform/tuxedo_keyboard/leds/rgb:kbd_backlight/brightness";
 pub(super) const STATE_FILE: &str = "/var/lib/clevo-ctl-color";
+pub(super) const BRIGHTNESS_FILE: &str = "/var/lib/clevo-ctl-brightness";
 
 pub struct Controller;
 
@@ -32,8 +29,11 @@ impl Backend for Controller {
         };
 
         let color_str = format!("{} {} {}", r, g, b);
-        let _ = fs::write(STATE_FILE, &color_str);
-        fs::write(LED, &color_str).map_err(|e| format!("Failed to write color: {}", e))
+        let result = led::set_color(r, g, b);
+        if result.is_ok() {
+            let _ = fs::write(STATE_FILE, &color_str);
+        }
+        result
     }
 
     fn run_command(&self, command: Commands) -> Result<(), String> {
@@ -45,29 +45,14 @@ impl Backend for Controller {
     }
 
     fn set_power(&self, on: bool) -> Result<(), String> {
-        let value = if on { "255" } else { "0" };
-        fs::write(BRIGHTNESS, value).map_err(|e| format!("Failed to set power: {}", e))
+        led::set_power(on)
     }
 
     fn set_brightness(&self, level: &str) -> Result<(), String> {
-        let new_brightness = match level {
-            s if s.ends_with('%') => {
-                // Процент: 50% → ~127
-                let percent = s
-                    .trim_end_matches('%')
-                    .parse::<f32>()
-                    .map_err(|_| "Invalid percentage")?;
-                ((percent / 100.0) * 255.0) as u16
-            }
-            s => {
-                // Абсолютное значение 0..=255
-                s.parse::<u16>().map_err(|_| "Invalid brightness value")?
-            }
-        };
-
-        let final_brightness = (new_brightness.min(255)) as u8;
-        fs::write(BRIGHTNESS, final_brightness.to_string())
-            .map_err(|e| format!("Failed to set brightness: {}", e))
+        let final_brightness = parse_brightness(level)?;
+        led::set_brightness(final_brightness)?;
+        let _ = fs::write(BRIGHTNESS_FILE, final_brightness.to_string());
+        Ok(())
     }
 
     fn set_background_rainbow(&self, on: bool) -> Result<(), String> {
@@ -116,18 +101,14 @@ impl Backend for Controller {
         }
 
         // Перед созданием дочернего процесса всё проверяется синхронно, чтобы ошибки могли быть доведены до сведения пользователя
-        let initial_level = idle::read_brightness_level()?;
+        let initial_level = read_brightness_level()?;
         input_monitor::check_keyboards()?;
-        OpenOptions::new()
-            .write(true)
-            .open(BRIGHTNESS)
-            .map_err(|e| format!("Failed to open {} for writing: {}", BRIGHTNESS, e))?;
 
         Daemon::Idle.spawn(move || idle::run_daemon(timeout, initial_level))
     }
 
     fn set_profile_ec(&self, profile: PerfProfile) -> Result<(), String> {
-        tuxedo_io::profile_ec(profile)
+        module::profile_ec(profile)
     }
 
     fn is_idle_daemon_running(&self) -> bool {
@@ -155,7 +136,10 @@ impl Backend for Controller {
 
     fn restore_state(&self) -> Result<(), String> {
         let (r, g, b) = load_rgb()?;
-        self.set_color(Color::Rgb(r, g, b))
+        let brightness = read_brightness_level()?;
+
+        self.set_color(Color::Rgb(r, g, b))?;
+        led::set_brightness(brightness)
     }
 }
 
@@ -190,20 +174,31 @@ fn load_rgb() -> Result<(u8, u8, u8), String> {
     Ok((r, g, b))
 }
 
+pub(super) fn read_brightness_level() -> Result<u8, String> {
+    match fs::read_to_string(BRIGHTNESS_FILE) {
+        Ok(content) => content.trim().parse::<u8>().map_err(|_| {
+            format!(
+                "Invalid brightness value in {}: '{}'",
+                BRIGHTNESS_FILE,
+                content.trim()
+            )
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(255),
+        Err(e) => Err(format!(
+            "Failed to read brightness from {}: {}",
+            BRIGHTNESS_FILE, e
+        )),
+    }
+}
+
 // Иницилизация
 pub fn init_backend() -> Result<Controller, String> {
-    println!("Checking Tuxedo Driver...");
+    println!("Checking Clevo control interface...");
 
-    if !Path::new(LED).exists() {
-        return Err("✗ Backlight control file not found.\n\
-             Install Tuxedo Linux Driver or check if /sys paths are accessible"
-            .to_string());
+    if !Path::new(module::DEVICE).exists() {
+        return Err("✗ Clevo control interface (/dev/clevo_ctl) not found. Make sure the clevo_ctl_module kernel module is loaded.".to_string());
     }
 
-    if !Path::new(TUXEDO_IO).exists() {
-        return Err("✗ Tuxedo I/O interface (/dev/tuxedo_io) not found. Make sure the tuxedo_io kernel module is loaded.".to_string());
-    }
-
-    println!("Tuxedo Driver detected");
+    println!("Clevo control interface detected");
     Ok(Controller)
 }

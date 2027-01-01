@@ -1,1 +1,16 @@
 /target
+
+*.o
+*.S
+*.ko
+*.mod
+*.mod.c
+*.cmd
+*.order
+*.symvers
+.tmp_versions/
+.Module.symvers.cmd
+.modules.order.cmd
+
+.zed/
+.cache/
