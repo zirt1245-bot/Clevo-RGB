@@ -101,7 +101,6 @@ pub fn parse_brightness(input: &str) -> Result<u8, String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EffectMode {
     Rainbow,
-    Christmas,
     Breath { r: u8, g: u8, b: u8 },
     E131,
     Ddp,
@@ -111,7 +110,6 @@ impl EffectMode {
     pub fn to_command(self) -> String {
         match self {
             EffectMode::Rainbow => "rainbow".to_string(),
-            EffectMode::Christmas => "christmas".to_string(),
             EffectMode::Breath { r, g, b } => format!("breath {} {} {}", r, g, b),
             EffectMode::E131 => "e131".to_string(),
             EffectMode::Ddp => "ddp".to_string(),
@@ -122,7 +120,6 @@ impl EffectMode {
         let parts: Vec<&str> = line.split_whitespace().collect();
         match parts.as_slice() {
             ["rainbow"] => Ok(EffectMode::Rainbow),
-            ["christmas"] => Ok(EffectMode::Christmas),
             ["e131"] => Ok(EffectMode::E131),
             ["ddp"] => Ok(EffectMode::Ddp),
             ["breath", r, g, b] => {
@@ -182,9 +179,6 @@ pub(crate) enum ActiveEffect {
     Rainbow {
         start: Instant,
     },
-    Christmas {
-        start: Instant,
-    },
     Breath {
         start: Instant,
         base_r: u8,
@@ -199,9 +193,6 @@ impl ActiveEffect {
     pub fn start(mode: EffectMode) -> Result<Self, String> {
         Ok(match mode {
             EffectMode::Rainbow => Self::Rainbow {
-                start: Instant::now(),
-            },
-            EffectMode::Christmas => Self::Christmas {
                 start: Instant::now(),
             },
             EffectMode::Breath { r, g, b } => Self::Breath {
@@ -225,7 +216,7 @@ impl ActiveEffect {
         match self {
             Self::Breath { .. } => Duration::from_millis(10),
             Self::E131(_) | Self::Ddp(_) => Duration::from_millis(1),
-            Self::Rainbow { .. } | Self::Christmas { .. } => Duration::from_millis(16),
+            Self::Rainbow { .. } => Duration::from_millis(16),
         }
     }
 
@@ -236,14 +227,6 @@ impl ActiveEffect {
                 // Старая скорость: +0.002 hue за кадр ~16 мс => 0.125 оборота в секунду.
                 let hue = (elapsed * 0.125).fract();
                 Ok(Some(hsv_to_rgb(hue, 1.0, 1.0)))
-            }
-            Self::Christmas { start } => {
-                let elapsed = now.saturating_duration_since(*start).as_secs_f32();
-                // Значение phase плавно меняется от 0.0 до 1.0
-                let phase = (elapsed * 2.5).sin() + 1.0;
-                let phase = phase / 2.0;
-                let gb = (255.0 * phase).round() as u8;
-                Ok(Some((255, gb, gb)))
             }
             Self::Breath {
                 start,
@@ -381,7 +364,6 @@ mod tests {
     fn effect_mode_command_roundtrip() {
         let modes = [
             EffectMode::Rainbow,
-            EffectMode::Christmas,
             EffectMode::Breath { r: 1, g: 2, b: 3 },
             EffectMode::E131,
             EffectMode::Ddp,
@@ -415,9 +397,6 @@ mod tests {
             rainbow.tick(start + Duration::from_secs(2)).unwrap(),
             Some(hsv_to_rgb(0.25, 1.0, 1.0))
         );
-
-        let mut christmas = ActiveEffect::Christmas { start };
-        assert_eq!(christmas.tick(start).unwrap(), Some((255, 128, 128)));
 
         let mut breath = ActiveEffect::Breath {
             start,
@@ -541,10 +520,6 @@ mod tests {
         }
 
         fn set_background_breath(&self, _color: Color) -> Result<(), String> {
-            Ok(())
-        }
-
-        fn set_background_christmas(&self, _on: bool) -> Result<(), String> {
             Ok(())
         }
 

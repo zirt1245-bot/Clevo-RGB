@@ -149,9 +149,6 @@ Clevo-ctl led --rainbow
 # Breathing effect
 Clevo-ctl led --breath red
 
-# Christmas effect
-Clevo-ctl led --christmas
-
 # Idle fade-out: wake on any key press, fade out after 5s of inactivity
 Clevo-ctl led --idle
 

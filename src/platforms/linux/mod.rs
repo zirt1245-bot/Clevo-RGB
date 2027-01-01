@@ -70,13 +70,6 @@ impl Backend for Controller {
         self.start_effect(EffectMode::Breath { r, g, b })
     }
 
-    fn set_background_christmas(&self, on: bool) -> Result<(), String> {
-        if !on {
-            return self.stop_daemon();
-        }
-        self.start_effect(EffectMode::Christmas)
-    }
-
     fn set_background_listen_e131(&self, on: bool) -> Result<(), String> {
         if !on {
             return self.stop_daemon();

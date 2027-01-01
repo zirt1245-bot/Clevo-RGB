@@ -89,9 +89,6 @@ enum Commands {
         /// Set breathing effect color by name, RGB values or HEX value [default: white]
         #[arg(long, num_args = 0..=3, value_name = "COLOR | R G B | HEX", default_missing_value = "white")]
         breath: Option<Vec<String>>,
-        /// Christmas effect
-        #[arg(long)]
-        christmas: bool,
         /// Fade backlight out when idle; optional timeout in seconds [default: 5] (wake on any key press, works on top of any color or effect)
         #[arg(
             long,
@@ -269,7 +266,6 @@ fn main() {
             brightness,
             rainbow,
             breath,
-            christmas,
             idle,
             e131,
             ddp,
@@ -350,15 +346,6 @@ fn main() {
                         }
                     }
                     Err(e) => eprintln!("❌ Error: {}", e),
-                }
-            }
-
-            // Рождественский эффект (временно)
-            if christmas {
-                if let Err(e) = kb.set_background_christmas(true) {
-                    eprintln!("✗ Error setting background: {}", e)
-                } else {
-                    println!("Christmas effect started");
                 }
             }
 

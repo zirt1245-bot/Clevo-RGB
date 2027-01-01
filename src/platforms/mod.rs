@@ -32,7 +32,6 @@ pub trait Backend {
     fn set_brightness(&self, level: &str) -> Result<(), String>;
     fn set_background_rainbow(&self, on: bool) -> Result<(), String>;
     fn set_background_breath(&self, color: Color) -> Result<(), String>;
-    fn set_background_christmas(&self, on: bool) -> Result<(), String>;
     fn set_background_listen_e131(&self, on: bool) -> Result<(), String>;
     fn set_background_listen_ddp(&self, on: bool) -> Result<(), String>;
     fn set_background_idle(&self, on: bool, timeout: Duration) -> Result<(), String>;
