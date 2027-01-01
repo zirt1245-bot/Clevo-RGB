@@ -4,17 +4,18 @@
 [![Release](https://img.shields.io/github/v/release/zirt1245-bot/Clevo-ctl)](https://github.com/zirt1245-bot/Clevo-ctl/releases/latest)
 [![License: MIT](https://img.shields.io/github/license/zirt1245-bot/Clevo-ctl)](LICENSE)
 
-Small tool to change your single-zone keyboard backlight color.
+Small tool to control your single-zone keyboard backlight and performance profiles.
 
 ## What it does
 
-- Set a solid color (red, green, blue, etc)
+- Set a solid color (red, green, blue, etc.)
 - Turn the backlight on or off
 - Adjust brightness (0-255 or percentages; 0 turns the backlight off)
-- Run rainbow, breathing, and christmas animations
-- Fade out backlight on keyboard inactivity
-- Switch laptop performance profiles
+- Run rainbow, breathing, and Christmas animations
+- Fade out the backlight after keyboard inactivity
+- Switch performance profiles
 - Sync with OpenRGB via E1.31 or DDP protocols
+- Stop active effects while keeping the daemon running in standby
 - Stop any running effects
 
 ## Installation
@@ -23,7 +24,7 @@ Small tool to change your single-zone keyboard backlight color.
 
 Grab the latest release binary from the [Releases page](https://github.com/zirt1245-bot/Clevo-ctl/releases/latest).
 
-**Linux:**
+**Linux:** the pre-built binary does not include the `clevo_ctl` kernel module. Install the module from the source tree via DKMS first (see [Linux](#linux)), then run:
 
 ```bash
 curl -L https://github.com/zirt1245-bot/Clevo-ctl/releases/latest/download/Clevo-ctl-linux-x86_64 -o Clevo-ctl
@@ -61,7 +62,7 @@ sudo ./target/release/Clevo-ctl install
 
 ### What `install` does
 
-- **Linux:** copies the binary to `/usr/local/bin/`, sets up a systemd service to restore the color on boot, and enables systemd socket activation for the control daemon.
+- **Linux:** copies the binary to `/usr/local/bin/`, enables the `clevo_ctl` kernel module at boot, loads it now if needed, sets up a systemd service to restore the backlight state on boot, and enables systemd socket activation for the control daemon. The kernel module itself must be installed separately via DKMS (see [Linux](#linux)).
 - **Windows:** copies the binary to `%ProgramFiles%\Clevo-ctl`, adds it to the system PATH, stores color state in `%ProgramData%\Clevo-ctl`, and registers a scheduled task to restore the last color on logon.
 
 ### Uninstall
@@ -72,17 +73,40 @@ sudo ./target/release/Clevo-ctl install
 sudo Clevo-ctl uninstall
 ```
 
+`uninstall` removes the binary and systemd units, but does not remove the DKMS kernel module. To remove the module as well:
+
+```bash
+VERSION=0.3.0
+sudo dkms remove -m clevo-ctl-kernel -v "$VERSION" --all
+```
+
 **Windows** (elevated terminal):
 
 ```powershell
 Clevo-ctl.exe uninstall
 ```
 
-## Linux (Tuxedo)
+## Linux
 
-Works on Tuxedo computers with the `tuxedo_keyboard` driver.
+The Linux backend uses a custom `clevo_ctl` kernel module located in the `kernel/` directory of this repository. The module is not built by `Clevo-ctl install`; install it via DKMS first. You need DKMS and kernel headers for your running kernel (for example, `linux-headers` on Arch Linux):
 
-The program writes directly to `/sys/devices/platform/tuxedo_keyboard/leds/rgb:kbd_backlight/`.
+```bash
+VERSION=0.3.0
+
+sudo install -d "/usr/src/clevo-ctl-kernel-$VERSION"
+sudo install -m 644 \
+  kernel/Makefile \
+  kernel/dkms.conf \
+  kernel/clevo_ctl_main.c \
+  kernel/clevo_ctl_uapi.h \
+  "/usr/src/clevo-ctl-kernel-$VERSION/"
+
+sudo dkms add -m clevo-ctl-kernel -v "$VERSION"
+sudo dkms build -m clevo-ctl-kernel -v "$VERSION" -k "$(uname -r)"
+sudo dkms install -m clevo-ctl-kernel -v "$VERSION" -k "$(uname -r)"
+```
+
+It may not work on other laptop models even if they expose the `CLEVO_GET` WMI interface.
 
 To use `--idle` without root privileges, your user needs read access to `/dev/input/event*` (evdev). Add your user to the `input` group and log out and back in:
 
@@ -148,20 +172,15 @@ Clevo-ctl led --ddp
 
 # Change profile mode
 Clevo-ctl --profile performance
+
+# Put the daemon into standby (stop active effects, keep the daemon running)
+Clevo-ctl --standby
 ```
 
 ## Notes
 
 - **Performance Profiles:** Profile switching commands (quiet, power_saving, performance, entertainment) are sent directly to the Embedded Controller (EC) without hardware acknowledgment. Support depends on your laptop model and BIOS/EC firmware revision — unsupported modes may be silently ignored.
 - **Idle Mode (`--idle`):** Controls backlight brightness only, so it works on top of any active static color or animation effect across both Linux and Windows.
-
-## Driver info
-
-This tool talks to your keyboard's firmware. For Linux it uses the `tuxedo_keyboard` driver.
-For Windows it uses the `CLEVO_GET` WMI interface.
-
-The Linux driver source is available here:
-https://github.com/wessel-novacustom/clevo-keyboard
 
 ## OpenRGB Integration
 
@@ -190,4 +209,4 @@ You can sync your keyboard backlight with OpenRGB using either the **DDP** or **
    - **Type:** `RGB`
 4. Click **Save** and rescan devices to start controlling your keyboard from OpenRGB.
 
-You can enable the SDK server to allow other utilities to connect.
+Tip: If you want third-party apps (such as Artemis or Aurora) to control your keyboard through OpenRGB, enable the SDK Server in OpenRGB as well.

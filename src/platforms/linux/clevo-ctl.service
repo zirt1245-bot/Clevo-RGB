@@ -2,7 +2,7 @@
 Description=Clevo-ctl daemon
 Requires=clevo-ctl.socket
 After=clevo-ctl.socket
-After=tuxedo-keyboard-restore.service
+After=clevo-keyboard-restore.service
 
 [Service]
 Type=simple

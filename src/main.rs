@@ -42,7 +42,7 @@ pub enum PerfProfile {
 #[command(
     name = "Clevo-ctl",
     version,
-    about = "Control keyboard backlight color and effects",
+    about = "Control keyboard backlight color, effects and performance profiles",
     styles = help_styles(),
     arg_required_else_help = true,
     after_help = { after_help_text() },
@@ -602,4 +602,6 @@ mod tests {
 /* git add *files or .* && git commit -m "*text*" && git push && git tag v*version* && git push origin v*version*
  *
  * Text options: feat:, refactor:, fix:, docs:, ci:, chore:
+ *
+ * Version change: cargo.toml, git tags, clevo-ctl-main, dkms.conf, readme.md
  */

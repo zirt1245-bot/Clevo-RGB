@@ -17,7 +17,7 @@
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Zohan");
 MODULE_DESCRIPTION("Clevo control module using WMI");
-MODULE_VERSION("0.2");
+MODULE_VERSION("0.3.0");
 
 static DEFINE_MUTEX(clevo_ctl_lock);
 static struct wmi_device *clevo_wmi_dev;
@@ -56,7 +56,7 @@ static int clevo_wmi_exec(struct wmi_device *wdev, u32 cmd, u32 arg,
     return 0;
 }
 
-// Главный примник
+// Основной обработчик ioctl
 static long clevo_ctl_ioctl(struct file *file, unsigned int request,
                             unsigned long arg)
 {
